@@ -1382,7 +1382,7 @@ async function updateAllData({reset}={}) {
                           JSON.stringify({...athleteData.athlete, updated: null});
         if (changed.athlete) {
             athlete = athleteData.athlete;
-            console.debug("Athlete updated:", athlete.fullname);
+            console.debug("Athlete updated:", athlete?.fullname);
         }
         if (athleteData.courseId !== courseId) {
             changed.course = true;
