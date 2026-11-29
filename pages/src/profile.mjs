@@ -174,7 +174,7 @@ export async function render(el, tpl, tplData) {
             el: rsEl.querySelector('.sparkline'),
             tooltip: {
                 formatKey: ({entry}) => H.date(entry.ts),
-                format: ({entry}) => `${H.number(entry.y, {precision: 1})}`
+                formatValue: ({entry}) => `${H.number(entry.y, {precision: 1})}`
             }
         });
         rsSparkline.setData(history);

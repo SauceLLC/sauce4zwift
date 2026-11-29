@@ -323,7 +323,7 @@ function createElevationChart(el) {
         padding: [0, 0, 0, 0],
         tooltip: {
             linger: 0,
-            format: ({entry}) => H.elevation(entry.y, {separator: ' ', suffix: true})
+            formatValue: ({entry}) => H.elevation(entry.y, {separator: ' ', suffix: true})
         },
         xAxis: {
             tickLength: 10,
@@ -376,6 +376,19 @@ function createElevationChart(el) {
 }
 
 
+function makeHtmlToFragConverter() {
+    // SauceCharts takes either text or a dom element/frag.  It's able
+    // to make various paint optimzations if we re-use the el/frag.
+    const frag = document.createDocumentFragment();
+    const el = document.createElement('div');
+    return html => {
+        el.innerHTML = html;
+        frag.replaceChildren.apply(frag, el.childNodes);
+        return frag;
+    };
+}
+
+
 function createStreamStackCharts(el) {
     const topPad = 30;
     const seriesPad = 6;
@@ -390,12 +403,12 @@ function createStreamStackCharts(el) {
         }];
     }));
     const charts = [];
+    const ttHeader = makeHtmlToFragConverter();
     for (const [i, series] of streamSeries.entries()) {
         const first = i === 0;
         const last = i === streamSeries.length - 1;
         const title = typeof series.name === 'function' ? series.name() : series.name;
-        const ttFrag = document.createDocumentFragment();
-        const ttEl = document.createElement('div');
+        const ttValue = makeHtmlToFragConverter();
         const axisLabelValue = SC.createSVG({name: 'tspan'});
         const axisLabelUnits = SC.createSVG({
             name: 'tspan',
@@ -421,13 +434,11 @@ function createStreamStackCharts(el) {
             hidePoints: true,
             tooltip: {
                 linger: 0,
+                formatHeader: i === 0 ?
+                    ({index}) => ttHeader(`Time: <b>${H.timer(streams.time[index], {long: true})}</b>`) :
+                    undefined,
                 formatKey: ({value}) => title,
-                format: ({value}) => {
-                    const html = series.fmt(value, {html: true});
-                    ttEl.innerHTML = html;
-                    ttFrag.replaceChildren(...ttEl.childNodes);
-                    return ttFrag;
-                }
+                formatValue: ({value}) => ttValue(series.fmt(value, {html: true})),
             },
             xAxis: {
                 disabled: !first,
