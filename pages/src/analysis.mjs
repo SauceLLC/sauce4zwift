@@ -546,67 +546,78 @@ function createStreamStackCharts(el) {
 }
 
 
-function powerZoneColors(zones, fn) {
-    const colors = {};
-    for (const [k, v] of Object.entries(Common.getPowerZoneColors(zones))) {
-        const c = Color.parse(v);
-        colors[k] = fn ? fn(c) : c;
-    }
-    return colors;
-}
-
-
 function createTimeInPowerZonesPie(el) {
     const chart = Echarts.init(el, 'sauce', {renderer: 'svg'});
+    let zones;
+    let lastAthleteId;
     chart.setOption({
         tooltip: {
-            className: 'ec-tooltip'
+            formatter: entry => {
+                if (!athlete?.ftp) {
+                    return;
+                }
+                const zone = zones.get(entry.name);
+                const pct = entry.value / entry.data.totalTime;
+                const low = (athlete.ftp * zone.from) || 0;
+                const high = athlete.ftp * zone.to;
+                const range = (high && Number.isFinite(high)) ?
+                    `${H.power(low)} - ${H.power(high, {suffix: true, html: true})}` :
+                    `${H.power(low, {suffix: true, html: true})} +`;
+                return `
+                    <b>${entry.name}</b>: ${range}<br/>
+                    <b>Time</b>: ${H.timer(entry.value, {long: true, html: true})},
+                        ${H.number(pct * 100, {suffix: '%', html: true})}<br/>
+                `;
+            },
         },
         series: [{
             type: 'pie',
-            radius: ['30%', '90%'],
+            radius: ['30%', '86%'],
             minShowLabelAngle: 20,
             label: {
                 show: true,
                 position: 'inner',
             },
-            tooltip: {
-                valueFormatter: x => H.timer(x, {long: true})
-            },
             emphasis: {
                 itemStyle: {
-                    shadowBlur: 10,
+                    shadowBlur: 5,
                     shadowOffsetX: 0,
                     shadowColor: 'rgba(0, 0, 0, 0.3)'
                 }
             }
         }],
     });
-    let colors;
-    let aid;
-    let normZones;
     chart.updateData = () => {
         if (!powerZones || !athlete?.ftp || !athleteData?.timeInPowerZones) {
             return;
         }
-        if (athleteData.athleteId !== aid) {
-            aid = athleteData.athleteId;
-            colors = powerZoneColors(powerZones, c => ({
-                c,
-                g: new Echarts.graphic.LinearGradient(0, 0, 1, 1, [
-                    {offset: 0, color: c.toString({legacy: true})},
-                    {offset: 1, color: c.alpha(0.6).toString({legacy: true})}
-                ])
-            }));
-            normZones = new Set(powerZones.filter(x => !x.overlap).map(x => x.zone));
+        if (athleteData.athleteId !== lastAthleteId) {
+            lastAthleteId = athleteData.athleteId;
+            const normZones = powerZones.filter(x => !x.overlap);
+            const zoneColors = Common.getPowerZoneColors(normZones);
+            zones = new Map();
+            for (const x of normZones) {
+                const color = Color.parse(zoneColors[x.zone]);
+                zones.set(x.zone, {
+                    ...x,
+                    color,
+                    gradient: new Echarts.graphic.LinearGradient(0, 0, 1, 1, [
+                        {offset: 0, color: color.toString({legacy: true})},
+                        {offset: 1, color: color.alpha(0.6).toString({legacy: true})}
+                    ]),
+                });
+            }
         }
+        const timeInZones = athleteData.timeInPowerZones.filter(x => zones.has(x.zone));
+        const total = timeInZones.reduce((agg, x) => agg + x.time, 0);
         chart.setOption({
             series: [{
-                data: athleteData.timeInPowerZones.filter(x => normZones.has(x.zone)).map(x => ({
+                data: timeInZones.map(x => ({
                     name: x.zone,
                     value: x.time,
-                    label: {color: colors[x.zone].c.l > 0.65 ? '#000b' : '#fffb'},
-                    itemStyle: {color: colors[x.zone].g},
+                    totalTime: total,
+                    label: {color: zones.get(x.zone).color.l > 0.65 ? '#000b' : '#fffb'},
+                    itemStyle: {color: zones.get(x.zone).gradient},
                 })),
             }],
         });
