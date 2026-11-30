@@ -1,5 +1,7 @@
 
-const staticTheme = {
+const MergeDelete = Symbol('merge-delete');
+
+const staticTheme = Object.freeze({
     color: ["#c12e34", "#e6b600", "#0098d9", "#2b821d", "#005eaa", "#339ca8", "#cda819", "#32a487"],
     backgroundColor: "rgba(0,0,0,0)",
     textStyle: {
@@ -95,6 +97,9 @@ const staticTheme = {
         },
         axisLabel: {
             show: true,
+            fontSize: '0.7em',
+            fontWeight: 600,
+            margin: 12,
             color: "rgba(255,255,255,0.8)"
         },
         splitLine: {
@@ -117,7 +122,35 @@ const staticTheme = {
         },
         axisLabel: {
             show: true,
-            color: "rgba(255,255,255,0.8)"
+            color: "rgba(255,255,255,0.8)",
+            fontSize: '0.7em',
+            fontWeight: 600,
+            margin: 12,
+        },
+        splitLine: {
+            show: true,
+            lineStyle: {color: ["rgba(255,255,255,0.25)"]}
+        },
+        splitArea: {
+            show: false,
+            areaStyle: {color: ["rgba(250,250,250,0.3)", "rgba(200,200,200,0.3)"]}
+        }
+    },
+    timeAxis: {
+        axisLine: {
+            show: true,
+            lineStyle: {color: "rgba(255,255,255,0.5)"}
+        },
+        axisTick: {
+            show: true,
+            lineStyle: {color: "rgba(255,255,255,0.25)"}
+        },
+        axisLabel: {
+            show: true,
+            color: "rgba(255,255,255,0.8)",
+            fontSize: '0.7em',
+            fontWeight: 600,
+            margin: 12,
         },
         splitLine: {
             show: true,
@@ -134,37 +167,43 @@ const staticTheme = {
     },
     legend: {textStyle: {color: "#fffe"}},
     tooltip: {
-        padding: 4,
-        axisPointer: {
-            lineStyle: {
-                color: "rgba(255,255,255,0.68)",
-                width: 1.5
-            },
-            crossStyle: {
-                color: "rgba(255,255,255,0.68)",
-                width: 2
-            }
+        padding: [8, 10],
+        confine: true,
+        textStyle: {lineHeight: 'normal'},
+    },
+    axisPointer: {
+        lineStyle: {
+            color: "rgba(255,255,255,0.68)",
+            width: 1
+        },
+        crossStyle: {
+            color: "rgba(255,255,255,0.68)",
+            width: 2
         }
     },
     visualMap: {
         color: ["#1790cf", "#a2d4e6"]
     },
     markLine: {
-        lineStyle: {color: '#fffc'},
+        lineStyle: {
+            color: '#fffc',
+            cap: 'round',
+        },
         label: {
-            fontWeight: 700,
+            fontFamily: 'inherit',
+            fontWeight: 600,
             distance: 2,
             fontSize: '0.76em',
             color: '#fff',
             textShadowColor: '#000',
-            textShadowBlur: 2,
+            textShadowBlur: 4,
         },
     },
     markPoint: {
         label: {color: "#ffffff"},
         emphasis: {label: {color: "#ffffff"}}
     }
-};
+});
 
 
 export function cssColor(key, shade=0, alpha=1) {
@@ -178,7 +217,7 @@ export function cssColor(key, shade=0, alpha=1) {
 
 export function getTheme(mode='static', options) {
     if (mode === 'static') {
-        return staticTheme;
+        return objectDeepCopy(staticTheme);
     } else if (mode === 'dynamic') {
         return genDynamicTheme(options);
     } else if (mode === 'dynamic-alt') {
@@ -189,156 +228,85 @@ export function getTheme(mode='static', options) {
 }
 
 
+function objectDeepCopy(o) {
+    // faster than structuredClone and we don't have blobs, typedarray, etc to worry about
+    return JSON.parse(JSON.stringify(o));
+}
+
+
+function objectMerge(dst, src) {
+    for (const {0: k, 1: v} of Object.entries(src)) {
+        if (typeof v === 'object' && v !== null) {
+            // NOTE: Don't try to match up array indexes, just replace it
+            if (Array.isArray(v) || !Object.hasOwn(dst, k)) {
+                dst[k] = objectDeepCopy(v);
+            } else {
+                if (typeof dst[k] !== 'object' || dst[k] === null) {
+                    throw new TypeError("Unexpected Type Conversion");
+                }
+                objectMerge(dst[k], v);
+            }
+        } else if (Object.is(v, MergeDelete)) {
+            delete dst[k];
+        } else {
+            dst[k] = v;
+        }
+    }
+    return dst;
+}
+
+
 function genDynamicTheme({fg='fg', bg='bg'}={}) {
-    const theme = JSON.parse(JSON.stringify(staticTheme));
-    return Object.assign(theme, {
+    const overrides = {
         label: {
             color: cssColor(fg, 0, 0.80),
             fontWeight: 600,
             fontSize: '0.8em',
-            textBorderColor: 'transparent',
-            textBorderWidth: 0,
         },
         endLabel: {
             color: cssColor(fg, 0, 0.80),
             fontWeight: 600,
             fontSize: '0.6em',
             textBorderColor: cssColor(fg, 1, 0.80),
-            textBorderWidth: 2,
         },
         title: {
-            textStyle: {
-                color: cssColor(fg, 0, 0.92),
-                fontSize: '1em',
-            },
+            textStyle: {color: cssColor(fg, 0, 0.92)},
             subtextStyle: {color: cssColor(fg, 0, 0.8)}
         },
-        bar: {
-            itemStyle: {
-                barBorderWidth: 0,
-                barBorderColor: cssColor(fg, 0, 0.74),
-            }
-        },
-        pie: {
-            itemStyle: {
-                borderWidth: 0,
-                borderColor: cssColor(fg, 0, 0.74),
-            },
-        },
-        parallel: {
-            itemStyle: {
-                borderWidth: 0,
-                borderColor: cssColor(fg, 0, 0.74),
-            }
-        },
+        bar: {itemStyle: {barBorderColor: cssColor(fg, 0, 0.74)}},
+        pie: {itemStyle: {borderColor: cssColor(fg, 0, 0.74)}},
+        parallel: {itemStyle: {borderColor: cssColor(fg, 0, 0.74)}},
         gauge: {
-            itemStyle: {
-                borderWidth: 0,
-                borderColor: cssColor(fg, 0, 0.74),
-            },
+            itemStyle: {borderColor: cssColor(fg, 0, 0.74)},
             splitLine: {lineStyle: {color: cssColor(fg, 0, 0.3)}},
-            axisLabel: {
-                color: cssColor(fg, 0, 0.9),
-                fontSize: '0.6em',
-            },
-            detail: {
-                color: cssColor(fg, 0, 2/3),
-                fontSize: '2em',
-            },
+            axisLabel: {color: cssColor(fg, 0, 0.9)},
+            detail: {color: cssColor(fg, 0, 2/3)},
         },
         graph: {
-            itemStyle: {
-                borderWidth: 0,
-                borderColor: cssColor(fg, 0, 0.74),
-            },
-            lineStyle: {
-                width: 1,
-                color: cssColor(fg, 1/3),
-            },
-            symbolSize: 6,
-            symbol: 'emptyCircle',
-            smooth: false,
-            color: ["#c12e34", "#e6b600", "#0098d9", "#2b821d", "#005eaa", "#339ca8", "#cda819", "#32a487"],
+            itemStyle: {borderColor: cssColor(fg, 0, 0.74)},
+            lineStyle: {color: cssColor(fg, 1/3)},
             label: {color: cssColor(fg)}
         },
         categoryAxis: {
-            axisLine: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.5)}
-            },
-            axisTick: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.25)}
-            },
-            axisLabel: {
-                show: true,
-                color: cssColor(fg, 0, 0.8),
-                fontSize: '0.7em',
-                fontWeight: 600,
-                margin: 12,
-            },
-            splitLine: {
-                show: false,
-                lineStyle: {color: [cssColor(fg, 0.8)]}
-            },
-            splitArea: {
-                show: false,
-                areaStyle: {color: [cssColor(fg, 0.2, 0.3), cssColor(fg, 0.22, 0.3)]}
-            }
+            axisLine: {lineStyle: {color: cssColor(fg, 0, 0.5)}},
+            axisTick: {lineStyle: {color: cssColor(fg, 0, 0.25)}},
+            axisLabel: {color: cssColor(fg, 0, 0.8)},
+            splitLine: {lineStyle: {color: [cssColor(fg, 0.8)]}},
+            splitArea: {areaStyle: {color: [cssColor(fg, 0.2, 0.3), cssColor(fg, 0.22, 0.3)]}}
         },
         valueAxis: {
-            axisLine: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.5)},
-            },
-            axisTick: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.25)},
-            },
-            axisLabel: {
-                show: true,
-                color: cssColor(fg, 0, 0.8),
-                fontSize: '0.7em',
-                fontWeight: 600,
-                margin: 12,
-            },
-            splitLine: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.10)},
-            },
-            splitArea: {
-                show: false,
-                areaStyle: {
-                    color: ["rgba(250,250,250,0.3)", "rgba(200,200,200,0.3)"]
-                }
-            }
+            axisLine: {lineStyle: {color: cssColor(fg, 0, 0.5)}},
+            axisTick: {lineStyle: {color: cssColor(fg, 0, 0.25)}},
+            axisLabel: {color: cssColor(fg, 0, 0.8)},
+            splitLine: {lineStyle: {color: cssColor(fg, 0, 0.10)}},
+            splitArea: {areaStyle: {color: ["rgba(250,250,250,0.3)", "rgba(200,200,200,0.3)"]}}
         },
         timeAxis: {
-            axisLine: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.5)},
-            },
-            axisTick: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.25)},
-            },
-            axisLabel: {
-                show: true,
-                color: cssColor(fg, 0, 0.8),
-                fontSize: '0.7em',
-                fontWeight: 600,
-                margin: 12,
-            },
-            splitLine: {
-                show: true,
-                lineStyle: {color: cssColor(fg, 0, 0.10)},
-            },
-            splitArea: {
-                show: false,
-                areaStyle: {
-                    color: ["rgba(250,250,250,0.3)", "rgba(200,200,200,0.3)"]
-                }
-            }
+            axisLine: {lineStyle: {color: cssColor(fg, 0, 0.5)}},
+            axisTick: {lineStyle: {color: cssColor(fg, 0, 0.25)}},
+            axisLabel: {color: cssColor(fg, 0, 0.8)},
+            splitLine: {lineStyle: {color: cssColor(fg, 0, 0.10)}},
+            splitArea: {areaStyle: {color: ["rgba(250,250,250,0.3)", "rgba(200,200,200,0.3)"]}}
         },
         toolbox: {
             iconStyle: {borderColor: cssColor(fg, 0.1, 0.8)},
@@ -346,45 +314,27 @@ function genDynamicTheme({fg='fg', bg='bg'}={}) {
         },
         legend: {textStyle: {color: cssColor(fg, 0.1, 0.92)}},
         tooltip: {
-            confine: true,
-            backgroundColor: cssColor(fg, 0.9, 0.86),
+            backgroundColor: cssColor(fg, 0.9, 0.92),
             borderColor: cssColor(fg, 0.1, 0.5),
-            textStyle: {
-                color: cssColor(fg, 0),
-            },
-            padding: 10
+            textStyle: {color: cssColor(fg, 0)},
         },
         axisPointer: {
-            lineStyle: {
-                color: cssColor(fg, 0, 0.90),
-                width: 1
-            },
-            crossStyle: {
-                color: cssColor(fg, 0, 0.84),
-                width: 2
-            }
+            lineStyle: {color: cssColor(fg, 0, 0.90)},
+            crossStyle: {color: cssColor(fg, 0, 0.84)}
         },
-        visualMap: {color: ["#1790cf", "#a2d4e6"]},
         markLine: {
-            lineStyle: {
-                color: cssColor(fg, 0, 0.7),
-                cap: 'round',
-            },
+            lineStyle: {color: cssColor(fg, 0, 0.7)},
             label: {
-                fontWeight: 600,
-                fontFamily: 'inherit',
-                distance: 2,
-                fontSize: '0.76em',
                 color: cssColor(fg, 0, 1),
                 textBorderColor: cssColor(fg, 1, 0.8),
                 textBorderWidth: 1,
                 textShadowColor: cssColor(fg, 1, 0.4),
-                textShadowBlur: 4,
             },
         },
         markPoint: {
             label: {color: cssColor(fg)},
             emphasis: {label: {color: cssColor(fg)}}
         }
-    });
+    };
+    return objectMerge(objectDeepCopy(staticTheme), overrides);
 }
