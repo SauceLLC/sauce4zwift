@@ -141,6 +141,13 @@ html.settings-page .screen:not(.horizontal) {
 
     * {
         font-size: 1em !important;
+
+    }
+
+    > * > * > * {
+        &:not(:first-child):not(:last-child) {
+            margin-top: 0.4em !important; // knock out fixed 10px margin
+        }
     }
 
     // XXX rewrite the echarts tooltip, this is a hack
