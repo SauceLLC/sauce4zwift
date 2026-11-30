@@ -169,7 +169,6 @@ const staticTheme = Object.freeze({
     tooltip: {
         padding: [8, 10],
         confine: true,
-        textStyle: {lineHeight: 'normal'},
     },
     axisPointer: {
         lineStyle: {
