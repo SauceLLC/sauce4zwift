@@ -1429,11 +1429,14 @@ export class SauceZwiftMap extends EventTarget {
             CatmullRom: Curves.catmullRomPath,
             Bezier: Curves.cubicBezierPath,
             Line: (points, {loop}) => {
-                let path = 'M' + points.map(({0: x, 1: y}) => `${x},${y}`).join(' ');
-                if (loop) {
-                    path += 'Z';
+                let path;
+                if (points.length) {
+                    path = 'M' + points.map(({0: x, 1: y}) => `${x},${y}`).join(' ');
+                    if (loop) {
+                        path += 'Z';
+                    }
                 }
-                return {toSVGPath: () => path};
+                return {toSVGPath: () => path || ''};
             }
         }[type];
         return fn(points, {loop});

@@ -136,6 +136,9 @@ function getSelectionStats() {
     let powerRoll = rolls.power;
     let leadInKj = 0;
     if (selStart != null) {
+        if (selStart === selEnd) {
+            return;
+        }
         const start = streams.time[selStart];
         const end = streams.time[selEnd];
         powerRoll = powerRoll.slice(start, end);
@@ -395,15 +398,6 @@ function createElevationChart(el) {
 }
 
 
-function htmlToFrag(html) {
-    const frag = document.createDocumentFragment();
-    const el = document.createElement('div');
-    el.innerHTML = html;
-    frag.replaceChildren.apply(frag, el.childNodes);
-    return frag;
-}
-
-
 function makeHtmlToFragConverter() {
     // SauceCharts takes either text or a dom element/frag.  It's able
     // to make various paint optimzations if we re-use the el/frag.
@@ -480,7 +474,7 @@ function createStreamStackCharts(el) {
                 ticks: 1,
                 rotate: -30,
                 format: ({value}) => {
-                    axisLabelUnits.setAttribute('x', 44 * devicePixelRatio);
+                    axisLabelUnits.setAttribute('x', (chartLeftPad - 6) * chart.devicePixelRatio);
                     axisLabelValue.textContent = series.fmt(value, {precision: 0, suffix: false});
                     axisLabelUnits.textContent = series.fmt(value, {suffixOnly: true});
                     axisLabelFrag.replaceChildren(axisLabelValue, axisLabelUnits);
@@ -571,11 +565,13 @@ function createStreamStackCharts(el) {
                     } else {
                         let x1 = ev.detail.xValueStart ?? chart.xCoordToValue(ev.detail.xCoordStart);
                         let x2 = ev.detail.xValueEnd ?? chart.xCoordToValue(ev.detail.xCoordEnd);
-                        if (x1 > x2) {
-                            ({0: x2, 1: x1} = [x1, x2]);
+                        if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
+                            if (x1 > x2) {
+                                ({0: x2, 1: x1} = [x1, x2]);
+                            }
+                            selStart = Common.binarySearchClosest(streams.time, x1 / 1000);
+                            selEnd = Common.binarySearchClosest(streams.time, x2 / 1000);
                         }
-                        selStart = Common.binarySearchClosest(streams.time, x1 / 1000);
-                        selEnd = Common.binarySearchClosest(streams.time, x2 / 1000);
                     }
                     document.dispatchEvent(new Event('brush'));
                 }
@@ -1018,12 +1014,8 @@ export async function main() {
             geoSelection = null;
         }
         if (ev.detail.source !== 'api') {
-            if (setZoomAF) {
-                cancelAnimationFrame(setZoomAF);
-                console.count("skip");
-            }
-            requestAnimationFrame(() => {
-                setZoomAF = null;
+            cancelAnimationFrame(setZoomAF);
+            setZoomAF = requestAnimationFrame(() => {
                 for (const chart of streamStackCharts) {
                     if (selStart != null && selStart < selEnd) {
                         chart.setZoom({
@@ -1092,7 +1084,6 @@ function deselectAllSources() {
 
 
 function setSelection(startIndex, endIndex) {
-    console.warn('set sele', startIndex, endIndex);
     selStart = startIndex;
     selEnd = endIndex;
     elevationChart.setBrush((selStart == null || selEnd == null) ? null : {
@@ -1101,7 +1092,6 @@ function setSelection(startIndex, endIndex) {
     });
     for (const x of streamStackCharts) {
         if (selStart != null && selStart < selEnd) {
-            console.log(selStart, selEnd);
             x.setZoom({
                 xValueRange: [
                     streams.time[selStart] * 1000,
