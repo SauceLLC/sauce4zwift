@@ -1424,12 +1424,19 @@ export class SauceZwiftMap extends EventTarget {
         return this.rotateCoordinates ? [-pos[1], pos[0], pos[2]] : pos;
     }
 
-    _createCurvePath(points, loop, type='CatmullRom') {
-        const curveFunc = {
+    _createPath(points, loop, type='CatmullRom') {
+        const fn = {
             CatmullRom: Curves.catmullRomPath,
             Bezier: Curves.cubicBezierPath,
+            Line: (points, {loop}) => {
+                let path = 'M' + points.map(({0: x, 1: y}) => `${x},${y}`).join(' ');
+                if (loop) {
+                    path += 'Z';
+                }
+                return {toSVGPath: () => path};
+            }
         }[type];
-        return curveFunc(points, {loop});
+        return fn(points, {loop});
     }
 
     _renderRoads(roads) {
@@ -1789,12 +1796,12 @@ export class SauceZwiftMap extends EventTarget {
         return pathObj;
     }
 
-    addHighlightLine(points, id, options={}) {
-        return this.addHighlightPath(this._createCurvePath(points, options.loop), id, options);
+    addHighlightLine(points, id, {loop, type, ...options}={}) {
+        return this.addHighlightPath(this._createPath(points, loop, type), id, options);
     }
 
-    updateHighlightLine(pathObj, points, options={}) {
-        return this.updateHighlightPath(pathObj, this._createCurvePath(points, options.loop), options);
+    updateHighlightLine(pathObj, points, {loop, type, ...options}={}) {
+        return this.updateHighlightPath(pathObj, this._createPath(points, loop, type), options);
     }
 
     removeHighlightPath(pathObj) {

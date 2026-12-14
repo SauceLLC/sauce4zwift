@@ -36,6 +36,16 @@ abbr.unit {
     padding-left: 0.16em;
 }
 
+.ec-tooltip {
+    font: unset !important;
+    font-size: 1rem !important;
+    font-size: 0.88rem !important;
+
+    b {
+        font-weight: 500;
+    }
+}
+
 #content {
     color: color.shade(intrinsic-inverted, 12%);
     background: color.get(intrinsic);

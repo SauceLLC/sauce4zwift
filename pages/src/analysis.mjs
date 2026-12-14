@@ -315,6 +315,8 @@ async function exportFITActivity(name) {
 
 
 function createElevationChart(el) {
+    const ttHeader = makeHtmlToFragConverter();
+    const ttValue = makeHtmlToFragConverter();
     const chart = new SC.LineChart({
         el,
         color: '#a86',
@@ -323,7 +325,21 @@ function createElevationChart(el) {
         padding: [0, 0, 0, 0],
         tooltip: {
             linger: 0,
-            formatValue: ({entry}) => H.elevation(entry.y, {separator: ' ', suffix: true})
+            formatHeader: ({index}) => {
+                const time = streams.time[index];
+                return ttHeader(`<key>Time</key><value>${H.timer(time, {long: true, html: true})}</value>`);
+            },
+            format: ({entry, index}) => {
+                const grade = (streams.altitude[index] - streams.altitude[index - 1]) /
+                    (streams.distance[index] - streams.distance[index - 1]);
+                return ttValue(`
+                    <div><key>Dist</key><value>${H.distance(streams.distance[index],
+                                                            {suffix: true, html: true})}</value></div>
+                    <div><key>El</key><value>${H.elevation(entry.y, {suffix: true, html: true})}</value></div>
+                    <div><key>Grade</key><value>${H.number(grade * 100, {suffix: '%', fixed: true,
+                                                                         precision: 1, html: true})}</value></div>
+                `);
+            },
         },
         xAxis: {
             tickLength: 10,
@@ -334,7 +350,7 @@ function createElevationChart(el) {
             disabled: true,
         },
         brush: {
-            disableZoom: true,
+            zoomType: null,
         },
     });
     const geoMaskSegment = {
@@ -357,22 +373,34 @@ function createElevationChart(el) {
         chart.setData(data);
     };
     chart.addEventListener('brush', ev => {
-        if (ev.detail.internal) {
-            let {x1, x2} = ev.detail;
-            if (x1 == null || x2 == null) {
+        if (ev.detail.source !== 'api') {
+            if (!ev.detail.active) {
                 selStart = null;
                 selEnd = null;
-            } else if (x1 !== x2) {
-                if (x2 < x1) {
-                    [x1, x2] = [x2, x1];
+            } else {
+                let x1 = ev.detail.xValueStart ?? chart.xCoordToValue(ev.detail.xCoordStart);
+                let x2 = ev.detail.xValueEnd ?? chart.xCoordToValue(ev.detail.xCoordEnd);
+                if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
+                    if (x1 > x2) {
+                        ({0: x2, 1: x1} = [x1, x2]);
+                    }
+                    selStart = Common.binarySearchClosest(streams.distance, x1);
+                    selEnd = Common.binarySearchClosest(streams.distance, x2);
                 }
-                selStart = Common.binarySearchClosest(streams.distance, x1);
-                selEnd = Common.binarySearchClosest(streams.distance, x2);
             }
             document.dispatchEvent(new Event('brush'));
         }
     });
     return chart;
+}
+
+
+function htmlToFrag(html) {
+    const frag = document.createDocumentFragment();
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    frag.replaceChildren.apply(frag, el.childNodes);
+    return frag;
 }
 
 
@@ -412,9 +440,9 @@ function createStreamStackCharts(el) {
         const axisLabelValue = SC.createSVG({name: 'tspan'});
         const axisLabelUnits = SC.createSVG({
             name: 'tspan',
-            attrs: {x: 56, dy: 18},
+            attrs: {dy: '1.31em'},
             style: {
-                "font-size": '0.76em'
+                "font-size": '0.70em',
             }
         });
         const axisLabelFrag = document.createDocumentFragment();
@@ -435,7 +463,8 @@ function createStreamStackCharts(el) {
             tooltip: {
                 linger: 0,
                 formatHeader: i === 0 ?
-                    ({index}) => ttHeader(`Time: <b>${H.timer(streams.time[index], {long: true})}</b>`) :
+                    ({index}) => ttHeader(`Time: <b>${H.timer(streams.time[index],
+                                                              {long: true, html: true})}</b>`) :
                     undefined,
                 formatKey: ({value}) => title,
                 formatValue: ({value}) => ttValue(series.fmt(value, {html: true})),
@@ -451,6 +480,7 @@ function createStreamStackCharts(el) {
                 ticks: 1,
                 rotate: -30,
                 format: ({value}) => {
+                    axisLabelUnits.setAttribute('x', 44 * devicePixelRatio);
                     axisLabelValue.textContent = series.fmt(value, {precision: 0, suffix: false});
                     axisLabelUnits.textContent = series.fmt(value, {suffixOnly: true});
                     axisLabelFrag.replaceChildren(axisLabelValue, axisLabelUnits);
@@ -535,14 +565,14 @@ function createStreamStackCharts(el) {
 
         if (!charts.length) {
             chart.addEventListener('brush', ev => {
-                if (ev.detail.internal) {
-                    let {x1, x2} = ev.detail;
-                    if (x1 == null || x2 == null) {
-                        selStart = null;
-                        selEnd = null;
-                    } else if (x1 !== x2) {
-                        if (x2 < x1) {
-                            [x1, x2] = [x2, x1];
+                if (ev.detail.source !== 'api') {
+                    if (!ev.detail.active) {
+                        selStart = selEnd = null;
+                    } else {
+                        let x1 = ev.detail.xValueStart ?? chart.xCoordToValue(ev.detail.xCoordStart);
+                        let x2 = ev.detail.xValueEnd ?? chart.xCoordToValue(ev.detail.xCoordEnd);
+                        if (x1 > x2) {
+                            ({0: x2, 1: x1} = [x1, x2]);
                         }
                         selStart = Common.binarySearchClosest(streams.time, x1 / 1000);
                         selEnd = Common.binarySearchClosest(streams.time, x2 / 1000);
@@ -563,6 +593,7 @@ function createTimeInPowerZonesPie(el) {
     let lastAthleteId;
     chart.setOption({
         tooltip: {
+            className: 'ec-tooltip',
             formatter: entry => {
                 if (!athlete?.ftp) {
                     return;
@@ -575,9 +606,9 @@ function createTimeInPowerZonesPie(el) {
                     `${H.power(low)} - ${H.power(high, {suffix: true, html: true})}` :
                     `${H.power(low, {suffix: true, html: true})} +`;
                 return `
-                    <b>${entry.name}</b>: ${range}<br/>
-                    <b>Time</b>: ${H.timer(entry.value, {long: true, html: true})},
-                        ${H.number(pct * 100, {suffix: '%', html: true})}<br/>
+                    ${entry.name}: <b>${range}</b><br/>
+                    Time: <b>${H.timer(entry.value, {long: true, html: true})},
+                        ${H.number(pct * 100, {suffix: '%', html: true})}</b><br/>
                 `;
             },
         },
@@ -953,10 +984,11 @@ export async function main() {
         }
     });
 
-    streamStackCharts[0].addEventListener('brush', ev => elevationChart.setBrush({
-        x1: selStart != null ? streams.distance[selStart] : null,
-        x2: selEnd != null ? streams.distance[selEnd] : null
-    }));
+    streamStackCharts[0].addEventListener('brush', ev =>
+        void elevationChart.setBrush((selStart == null || selEnd == null) ? null : {
+            xValueStart: streams.distance[selStart],
+            xValueEnd: streams.distance[selEnd],
+        }));
     let brushPath;
     let mapHiUpdateTO;
     let setZoomAF;
@@ -968,12 +1000,12 @@ export async function main() {
                 null;
             if (geoSelection) {
                 if (!brushPath) {
-                    brushPath = zwiftMap.addHighlightLine(geoSelection, 'selection', {color: '#2885ffcc'});
+                    brushPath = zwiftMap.addHighlightLine(geoSelection, 'selection', {type: 'Line', color: '#2885ffcc'});
                 } else if (!mapHiUpdateTO) {
                     // Expensive call with large datasets.  Throttle a bit...
                     mapHiUpdateTO = setTimeout(() => {
                         mapHiUpdateTO = null;
-                        zwiftMap.updateHighlightLine(brushPath, geoSelection);
+                        zwiftMap.updateHighlightLine(brushPath, geoSelection, {type: 'Line'});
                     }, Math.min(1500, Math.max(200, geoSelection.length / 10)));
                 }
             }
@@ -985,7 +1017,7 @@ export async function main() {
             brushPath = null;
             geoSelection = null;
         }
-        if (ev.detail.internal) {
+        if (ev.detail.source !== 'api') {
             if (setZoomAF) {
                 cancelAnimationFrame(setZoomAF);
                 console.count("skip");
@@ -995,7 +1027,7 @@ export async function main() {
                 for (const chart of streamStackCharts) {
                     if (selStart != null && selStart < selEnd) {
                         chart.setZoom({
-                            xRange: [
+                            xValueRange: [
                                 streams.time[selStart] * 1000,
                                 streams.time[selEnd] * 1000
                             ]
@@ -1010,13 +1042,13 @@ export async function main() {
     });
 
     function onTooltip(ev) {
-        const {x, chart, internal} = ev.detail;
-        if (!internal) {
+        const {x, chart, source, active} = ev.detail;
+        if (source === 'api') {
             return;
         }
         const otherChart = chart === elevationChart ? streamStackCharts[0] : elevationChart;
-        if (x !== undefined) {
-            const index = chart.findNearestIndexFromXCoord(x);
+        if (active) {
+            const index = chart.findNearestFromXCoord(x)?.index;
             const pos = positions[index];
             const showOnMap = pos != null && index >= geoOffset;
             if (showOnMap) {
@@ -1060,16 +1092,18 @@ function deselectAllSources() {
 
 
 function setSelection(startIndex, endIndex) {
+    console.warn('set sele', startIndex, endIndex);
     selStart = startIndex;
     selEnd = endIndex;
-    elevationChart.setBrush({
-        x1: selStart != null ? streams.distance[selStart] : null,
-        x2: selEnd != null ? streams.distance[selEnd] : null
+    elevationChart.setBrush((selStart == null || selEnd == null) ? null : {
+        xValueStart: streams.distance[selStart],
+        xValueEnd: streams.distance[selEnd],
     });
     for (const x of streamStackCharts) {
         if (selStart != null && selStart < selEnd) {
+            console.log(selStart, selEnd);
             x.setZoom({
-                xRange: [
+                xValueRange: [
                     streams.time[selStart] * 1000,
                     streams.time[selEnd] * 1000
                 ]
@@ -1521,7 +1555,7 @@ async function updateAll() {
     if (changed.streams || changed.reset) {
         if (streams.time?.length) {
             for (let i = positions.length; i < streams.time.length; i++) {
-                positions.push(zwiftMap.latlngToPosition(streams.latlng[i]));
+                positions.push(zwiftMap.latlngToPosition(streams.latlng[i]).map(Math.round));
                 const p = streams.power[i];
                 rolls.power.add(streams.time[i], (p || streams.active[i]) ? p : new Sauce.data.Pad(p));
             }
@@ -1529,9 +1563,9 @@ async function updateAll() {
             zwiftMap.startEnt.setPosition(coursePositions[0]);
             zwiftMap.endEntity.setPosition(coursePositions.at(-1));
             if (!zwiftMap.histPath) {
-                zwiftMap.histPath = zwiftMap.addHighlightLine(coursePositions, 'history', {layer: 'low'});
+                zwiftMap.histPath = zwiftMap.addHighlightLine(coursePositions, 'history', {type: 'Line', layer: 'low'});
             } else {
-                zwiftMap.updateHighlightLine(zwiftMap.histPath, coursePositions);
+                zwiftMap.updateHighlightLine(zwiftMap.histPath, coursePositions, {type: 'Line'});
             }
         }
         for (const x of streamStackCharts) {
