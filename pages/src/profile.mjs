@@ -95,6 +95,7 @@ function handleInlineEdit(el, {athleteId, athlete}, rerender) {
 
 
 export async function render(el, tpl, tplData) {
+    let lastUpdate = 0;
     const athleteId = tplData.athleteId;
     if (el._profileCleanup) {
         el._profileCleanup();
@@ -184,22 +185,36 @@ export async function render(el, tpl, tplData) {
             rsEl.classList.remove('active');
         }
     }]);
+
     let inGame;
     function setInGame(en) {
         if (en === inGame) {
             return;
         }
         inGame = en;
-        const nodes = el.querySelectorAll('.enabled-in-game-only');
-        if (inGame) {
+        const nodes = el.querySelectorAll('.in-game-only');
+        if (en) {
             nodes.forEach(x => x.removeAttribute('disabled'));
         } else {
             nodes.forEach(x => x.setAttribute('disabled', 'disabled'));
         }
     }
-    let lastUpdate = 0;
+
+    let hasAthleteData;
+    function setHasAthleteData(en) {
+        if (en === hasAthleteData) {
+            return;
+        }
+        hasAthleteData = en;
+        const nodes = el.querySelectorAll('.has-athlete-data-only');
+        if (en) {
+            nodes.forEach(x => x.removeAttribute('disabled'));
+        } else {
+            nodes.forEach(x => x.setAttribute('disabled', 'disabled'));
+        }
+    }
+
     function updatePlayerState(state) {
-        lastUpdate = Date.now();
         const world = tplData.worldList.find(x => x.courseId === state.courseId);
         const liveEls = Object.fromEntries(Array.from(el.querySelectorAll('.live'))
             .map(x => [x.dataset.id, x]));
@@ -210,33 +225,43 @@ export async function render(el, tpl, tplData) {
         liveEls.rideons.textContent = H.number(state.rideons);
         liveEls.kj.innerHTML = H.number(state.kj, {suffix: 'kJ', html: true});
     }
-    async function getPlayerState() {
+
+    async function getMostRecentData() {
         if (!Common.isVisible()) {
             return;
         }
-        console.debug("Using RPC get player state");
-        const state = await Common.rpc.getPlayerState(athleteId);
+        lastUpdate = Date.now();
+        const ad = await Common.rpc.getAthleteData(athleteId);
+        let state = ad?.state;
+        if (!state) {
+            console.debug("Zwift API fetch of PlayerState");
+            state = await Common.rpc.getPlayerState(athleteId);
+        }
         setInGame(!!state);
+        setHasAthleteData(!!ad);
         if (state) {
             updatePlayerState(state);
         }
     }
+
     for (const [node, event, handler] of el._profileListeners) {
         node.addEventListener(event, handler);
     }
     const onAthleteData = data => {
+        lastUpdate = Date.now();
         setInGame(true);
+        setHasAthleteData(true);
         updatePlayerState(data.state);
     };
     let cleaning = false;
     // Backup for not nearby or in game.
     const pollInterval = setInterval(async () => {
-        const now = Date.now();
-        if (now - lastUpdate < 9000) {
+        if (Date.now() - lastUpdate < 9000) {
             return;
         }
-        await getPlayerState();
+        await getMostRecentData();
     }, 10000);
+
     function cleanup() {
         if (cleaning) {
             return;
@@ -250,11 +275,12 @@ export async function render(el, tpl, tplData) {
         el._profileListeners.length = 0;
         el._profileCleanup = null;
     }
+
     el._profileCleanup = cleanup;
     await rerender();
     if (!cleaning) {
         await Common.subscribe(`athlete/${athleteId}`, onAthleteData);
-        await getPlayerState();
+        await getMostRecentData();
     }
     return cleanup;
 }

@@ -25,10 +25,10 @@
             <div class="buttons">
                 <a title="Open Grid Window focused on this athlete"
                    href="/pages/watching.html?windowId=watching-link-popup&windowType=watching&id={{athlete.id}}"
-                   target="watching_popup_{{athlete.id}}" class="enabled-in-game-only" disabled><ms>grid_view</ms></a>
+                   target="watching_popup_{{athlete.id}}" class="in-game-only" disabled><ms>grid_view</ms></a>
                 <a title="Analysis view of this athletes session"
                    href="/pages/analysis.html?windowType=analysis&id={{athlete.id}}"
-                   target="analysis_popup_{{athlete.id}}" class="enabled-in-game-only" disabled><ms>monitoring</ms></a>
+                   target="analysis_popup_{{athlete.id}}" class="has-athlete-data-only" disabled><ms>monitoring</ms></a>
                 <a title="Watch this athlete (Game Connection is required)"
                    data-action="watch" {{!gameConnection ? 'disabled' : ''}} href><ms>video_camera_front</ms></a>
                 <a title="Toggle visibility of chat messages from this person"
