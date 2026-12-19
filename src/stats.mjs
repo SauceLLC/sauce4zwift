@@ -3857,6 +3857,9 @@ export class StatsProcessor extends Events.EventEmitter {
                 this._recentEventSubgroups.set(sg.id, sg);
                 this._rememberEventSubgroup(sg, event);
             }
+        } else {
+            console.warn("Ignoring event without subgroups:", event.id, event.name);
+            return;
         }
         // HACK: As best I can tell late-join has some implicit rules.  Several club events have
         // late-join durations set, but actually don't support late joining (error when you try).
@@ -4236,7 +4239,7 @@ export class StatsProcessor extends Events.EventEmitter {
         const now = monotonic();
         const expiration = now - 3600_000;
         for (const {0: id, 1: {internalAccessed}} of this._athleteData) {
-            if (internalAccessed < expiration) {
+            if (internalAccessed < expiration && id !== this.athleteId) {
                 this._athleteData.delete(id);
                 this._athletesCache.delete(id);
                 this._profileFetchDeferrals.delete(id);
