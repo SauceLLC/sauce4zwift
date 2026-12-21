@@ -28,7 +28,7 @@
     "keytar": "7.9.0",
     "node-stream-zip": "1.16.0",
     "protobufjs": "7.6.6",
-    "ws": "8.22.0"
+    "ws": "8.23.0"
   },
   "optionalDependencies": {
     "macos-window-control": "https://github.com/mayfield/macos-window-control/archive/4882bd7bf06.tar.gz",
