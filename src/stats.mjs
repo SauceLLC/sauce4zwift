@@ -2323,6 +2323,9 @@ export class StatsProcessor extends Events.EventEmitter {
     updateAthlete(id, data) {
         const fullData = this._updateAthlete(id, data);
         this.saveAthletes([[id, fullData]]);
+        if (data.marked !== undefined) {
+            this.emit('athlete-marked-change', {athleteId: id, marked: !!fullData.marked});
+        }
         return fullData;
     }
 

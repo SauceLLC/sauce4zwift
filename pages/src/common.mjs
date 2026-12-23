@@ -1640,6 +1640,18 @@ export function binarySearchClosest(arr, value) {
 
 
 const _athletesDataCache = new Map();
+export function setCachedAthleteMarked({athleteId, marked}) {
+    const entry = _athletesDataCache.get(athleteId);
+    if (!entry?.data?.athlete) {
+        _athletesDataCache.delete(athleteId);
+        return false;
+    }
+    entry.pending = null;  // Ignore any fetch started before the mark was saved.
+    entry.data.athlete.marked = marked;
+    return true;
+}
+
+
 export function getAthleteDataCacheEntry(id, {maxAge=60000}={}) {
     const entry = _athletesDataCache.get(id);
     const now = Date.now();
@@ -1667,25 +1679,31 @@ export async function getAthletesDataCached(ids, {maxAge=60000}={}) {
         }
     }
     if (fetchIds.length) {
+        let data;
         try {
-            const data = await rpc.getAthletesData(fetchIds);
+            data = await rpc.getAthletesData(fetchIds);
+        } finally {
             for (const [i, id] of fetchIds.entries()) {
                 const entry = _athletesDataCache.get(id);
+                if (entry?.pending !== postFetch) {
+                    continue;
+                }
                 entry.pending = null;
-                entry.data = data[i];
+                if (data) {
+                    entry.data = data[i];
+                } else {
+                    entry.ts = 0;  // Retry after a failed request.
+                }
             }
-        } finally {
             fetchResolve(); // release concurrent calls after cache update
         }
     }
-    const results = [];
     for (const id of ids) {
-        const entry = _athletesDataCache.get(id);
-        if (entry.pending) {
+        let entry = _athletesDataCache.get(id);
+        while (entry?.pending) {
             await entry.pending;
-            entry.pending = null; // exception during fetch, reset entry and try again next time
+            entry = _athletesDataCache.get(id);
         }
-        results.push(entry.data);
     }
     if (_athletesDataCache.size > 1000) {
         setTimeout(() => {
@@ -1696,7 +1714,8 @@ export async function getAthletesDataCached(ids, {maxAge=60000}={}) {
             }
         }, 1);
     }
-    return results;
+    // Another athlete may have changed while we waited for the rest of the batch.
+    return Array.from(ids, id => _athletesDataCache.get(id)?.data);
 }
 
 

@@ -377,6 +377,13 @@ export class MapAthlete extends MapEntity {
         }
     }
 
+    setMarked(marked) {
+        if (marked !== this.marked) {
+            this.el.classList.toggle('marked', marked);
+            this.marked = marked;
+        }
+    }
+
     setCategory(cat) {
         if (cat !== this._category) {
             if (cat) {
@@ -1385,6 +1392,17 @@ export class SauceZwiftMap extends EventTarget {
         this._renderingEnts.length = 0;
     }
 
+    setAthleteMarked(data) {
+        const cached = Common.setCachedAthleteMarked(data);
+        const ent = this.getEntity(data.athleteId);
+        if (ent) {
+            ent.setMarked(data.marked);
+            if (!cached) {
+                this._pendingAthleteUpdates.add(data.athleteId);
+            }
+        }
+    }
+
     setWatching(id) {
         if (this.watchingId != null && this._ents.has(this.watchingId)) {
             const ent = this._ents.get(this.watchingId);
@@ -2346,7 +2364,6 @@ export class SauceZwiftMap extends EventTarget {
     _updateEntityAthleteData(ent, ad) {
         const leader = !!ad.eventLeader;
         const sweeper = !!ad.eventSweeper;
-        const marked = !!ad.athlete?.marked;
         const following = !!ad.athlete?.following;
         const bot = ad.athlete?.type === 'PACER_BOT';
         if (bot !== ent.bot) {
@@ -2361,10 +2378,7 @@ export class SauceZwiftMap extends EventTarget {
             ent.el.classList.toggle('sweeper', sweeper);
             ent.sweeper = sweeper;
         }
-        if (marked !== ent.marked) {
-            ent.el.classList.toggle('marked', marked);
-            ent.marked = marked;
-        }
+        ent.setMarked(!!ad.athlete?.marked);
         if (following !== ent.following) {
             ent.el.classList.toggle('following', following);
             ent.following = following;
