@@ -41,6 +41,16 @@ function normalizePoint(p) {
 }
 
 
+function expandBoxShorthand(v) {
+    // CSS style: n | [vert, horiz] | [top, horiz, bottom] | [top, right, bottom, left]
+    if (typeof v === 'number') {
+        return [v, v, v, v];
+    }
+    const {0: top, 1: right=top, 2: bottom=top, 3: left=right} = v;
+    return [top, right, bottom, left];
+}
+
+
 async function loadImage(img, src) {
     img.fetchPriority = 'high';
     img.decoding = 'async';
@@ -60,6 +70,13 @@ async function loadImage(img, src) {
         await fallbackPromise;
     }
     return img;
+}
+
+
+export function latlngToPosition([lat, lon], worldMeta) {
+    const x = (lon - worldMeta.lonOffset) * worldMeta.lonDegDist * 100;
+    const y = -(lat - worldMeta.latOffset) * worldMeta.latDegDist * 100;
+    return worldMeta.flippedHack ? [-y, x] : [x, y];
 }
 
 
@@ -432,7 +449,8 @@ export class SauceZwiftMap extends EventTarget {
     constructor({el, worldList, zoom=1, zoomMin=0.05, zoomMax=10, autoHeading=true,
                  style='default', opacity=1, tiltShift=null, maxTiltShiftAngle=65,
                  sparkle=false, quality=0.5, verticalOffset=0, fpsLimit=30,
-                 zoomPriorityTilt=true, preferRoute, autoCenter=true, horizWheelMode}) {
+                 zoomPriorityTilt=true, preferRoute, autoCenter=true, horizWheelMode,
+                 animation=true}) {
         super();
         // Order matters, find appropriate section before altering.
         // Start with pure internal state..
@@ -446,6 +464,7 @@ export class SauceZwiftMap extends EventTarget {
         this.maxTiltShiftAngle = maxTiltShiftAngle;
         this.verticalOffset = verticalOffset;
         this.horizWheelMode = horizWheelMode;
+        this.animation = animation;
         this.watchingId = null;
         this.athleteId = null;
         this.courseId = null;
@@ -456,7 +475,7 @@ export class SauceZwiftMap extends EventTarget {
         this.route = null;
         this._roads = [];
         this._segments = [];
-        this._pathHighlights = [];
+        this._activeRoadOrRoutePaths = [];
         this._segmentElsById = new Map();
         this.worldMeta = null;
         this.rotateCoordinates = null;
@@ -487,11 +506,16 @@ export class SauceZwiftMap extends EventTarget {
         this._renderCallbacksSwap = [];
         this._renderLoopActive = false;
         this._mapTransition = new Transition({duration: 500});
+        if (!animation) {
+            this._mapTransition.incDisabled();
+        }
         this._activeTransform = null;
         this._renderLoopBound = this._renderLoop.bind(this);
         this._rafForRenderLoopBound = requestAnimationFrame.bind(window, this._renderLoopBound);
         this._scaleUpCooldown = 0;
         this._pendingAthleteUpdates = new Set();
+        this._setCourseSeq = 0;
+        this._pendingSetCourse = Promise.resolve();
         this._setQuality(quality);
         this._setZoom(zoom);
         this._setTiltShift(tiltShift);
@@ -521,6 +545,7 @@ export class SauceZwiftMap extends EventTarget {
                 high: createElementSVG('g', {class: 'user-layer high'}),
             }
         };
+        this._elements.mapBackground.free = () => {};
         this._elements.shapeDefs.innerHTML = `
             <pattern id="pattern-road-style-dirt" patternUnits="userSpaceOnUse" width="600" height="600">
                 <image width="600" height="600" href="/pages/images/map/pattern-road-style-dirt.svg"/>
@@ -718,9 +743,9 @@ export class SauceZwiftMap extends EventTarget {
         this.el.classList.toggle('sparkle', !!en);
     }
 
-    _getBackgroundImageScale(width, height) {
-        width ??= this._mapFullImage?.naturalWidth || 4096;
-        height ??= this._mapFullImage?.naturalHeight || 4096;
+    _getBackgroundImageScale(image) {
+        const width = image.naturalWidth || 4096;
+        const height = image.naturalHeight || 4096;
         const pixels = width * height;
         const q = 0.1 + this.quality * 0.9;
         const lowBudget = 512 * 512;
@@ -743,7 +768,8 @@ export class SauceZwiftMap extends EventTarget {
         this._memLowWater = 10 + dynRange * 0.5;
         this._memTarget = this._memLowWater + (this._memHighWater - this._memLowWater) / 2;
         if (this._mapFullImage) {
-            const pendingScale = this._getBackgroundImageScale();
+            const mapImage = this._mapFullImage;
+            const pendingScale = this._getBackgroundImageScale(mapImage);
             if (pendingScale !== this._elements.mapBackground._scale) {
                 if (this._setQualityJob) {
                     clearTimeout(this._setQualityJob.schedId);
@@ -751,11 +777,14 @@ export class SauceZwiftMap extends EventTarget {
                 }
                 const job = this._setQualityJob = {aborted: false};
                 job.schedId = setTimeout(() => {
-                    this._maybeScaleBackgroundImage(this._mapFullImage).then(img => {
-                        if (!job.aborted) {
+                    if (mapImage !== this._mapFullImage) {
+                        return;
+                    }
+                    this._maybeScaleBackgroundImage(mapImage).then(img => {
+                        if (!job.aborted && mapImage === this._mapFullImage) {
                             this._replaceBackgroundImage(img);
-                        } else if (img._revokeURL) {
-                            URL.revokeObjectURL(img._revokeURL);
+                        } else {
+                            img.free();
                         }
                     }).catch(e => {
                         // Spurious updates can lead to image decode errors.  This is fine.
@@ -772,21 +801,28 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     setBounds(tl, br, {padding=0.12}={}) {
-        let width = br[0] - tl[0];
-        let height = tl[1] - br[1];
-        const center = [tl[0] + width / 2, br[1] + height / 2];
-        // As strange as this seems, every world is rotated by -90deg when other
-        // correction factors are applied, so width and height are swapped for
-        // purposes of finding our ideal bounding box sizes.
-        [width, height] = [height, width];
-        const rectWidth = this._elRect.width * (1 - padding * 2);
-        const rectHeight = this._elRect.height * (1 - padding * 2);
-        const boundsRatio = width / height;
-        const viewRatio = rectWidth / rectHeight;
-        const zoom = viewRatio > boundsRatio ? rectHeight / height : rectWidth / width;
-        const zoomFactor = 1 / (this.worldMeta.mapScale / this.worldMeta.tileScale);
-        this._setCenter(center);
-        this.setZoom(zoom * zoomFactor, {disableEvent: true});
+        const {0: top, 1: right, 2: bottom, 3: left} = expandBoxShorthand(padding);
+        if (!(left + right < 1 && top + bottom < 1)) {  // negated so NaN fails too
+            throw new TypeError('Invalid padding');
+        }
+        const {width: elWidth, height: elHeight} = this._elRect;
+        // Size of the bounds once rotated onto the screen..
+        const width = br[0] - tl[0];
+        const height = tl[1] - br[1];
+        const rotation = this._worldRotation();
+        const rotationRads = rotation / radDegF;
+        const cos = Math.abs(Math.cos(rotationRads));
+        const sin = Math.abs(Math.sin(rotationRads));
+        let scale = Math.min(elWidth * (1 - left - right) / (width * cos + height * sin),
+                             elHeight * (1 - top - bottom) / (width * sin + height * cos));
+        scale = this._clampZoom(scale / this._mapTileScale) * this._mapTileScale;
+        const dx = elWidth * (left - right) / 2;
+        const dy = elHeight * (top - bottom) / 2;
+        const {0: x, 1: y} = this._rotateCoord(dx, dy, -rotation);
+        this._setDragOffset([0, 0]);
+        this._setCenter([(tl[0] + br[0]) / 2 - x / scale, (tl[1] + br[1]) / 2 - y / scale]);
+        this._setZoom(scale / this._mapTileScale);
+        this._maybeUpdateAndRender();
     }
 
     setZoom(zoom) {
@@ -794,8 +830,12 @@ export class SauceZwiftMap extends EventTarget {
         this._maybeUpdateAndRender();
     }
 
+    _clampZoom(zoom) {
+        return Math.max(this.zoomMin, Math.min(this.zoomMax, zoom || 0));
+    }
+
     _setZoom(zoom, options={}) {
-        this.zoom = Math.max(this.zoomMin, Math.min(this.zoomMax, zoom));
+        this.zoom = this._clampZoom(zoom);
         this._zoomDirty = true;
         if (this._zoomPrioTilt && this.tiltShift) {
             this._updateTiltAngle();
@@ -857,6 +897,14 @@ export class SauceZwiftMap extends EventTarget {
         const coordX = x / mlbScale + this._anchorXY[0];
         const coordY = y / mlbScale + this._anchorXY[1];
         return this._unrotateWorldPos([coordX, coordY]);
+    }
+
+    coordToMapPixel(coordX, coordY) {
+        ({0: coordX, 1: coordY} = this._rotateWorldPos([coordX, coordY]));
+        const mlbScale = this._mapTileScale * this._layerScale * this._elements.mapBackground._scale;
+        const x = (coordX - this._anchorXY[0]) * mlbScale;
+        const y = (coordY - this._anchorXY[1]) * mlbScale;
+        return [x, y];
     }
 
     _onWheel(ev) {
@@ -969,12 +1017,19 @@ export class SauceZwiftMap extends EventTarget {
             if (isDebug) {
                 const px = ev.clientX - this._elRect.x;
                 const py = ev.clientY - this._elRect.y;
-                const mp = this.containerPixelToMapPixel(px, py);
-                console.debug(px, py, mp);
-                this.addPoint(this.containerPixelToCoord(px, py)).setPinHTML(`
-                    container: ${px | 0}, ${py | 0}<br/>
-                    map: ${mp[0] | 0}, ${mp[1] | 0}
-                `);
+                const coord = this.containerPixelToCoord(px, py);
+                console.debug({px, py, coord});
+                const point = this.addPoint(coord);
+                const renderPin = () => {
+                    const mp = this.coordToMapPixel(coord[0], coord[1]);
+                    const cc = this.mapPixelToContainerPixel(mp[0], mp[1]);
+                    return `
+                        coord: ${Math.round(coord[0])}, ${Math.round(coord[1])}<br/>
+                        dom: ${Math.round(cc[0])}, ${Math.round(cc[1])}
+                    `;
+                };
+                this.addEventListener('drag', () => point.setPinHTML(renderPin()));
+                point.setPinHTML(renderPin());
             }
             return;
         }
@@ -1142,13 +1197,11 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     async _maybeScaleBackgroundImage(fullImg) {
-        const fullWidth = fullImg.naturalWidth;
-        const fullHeight = fullImg.naturalHeight;
-        const scale = this._getBackgroundImageScale(fullWidth, fullHeight);
+        const scale = this._getBackgroundImageScale(fullImg);
         let finalImg;
         if (scale !== 1) {
-            const canvas = new OffscreenCanvas(Math.round(fullWidth * scale),
-                                               Math.round(fullHeight * scale));
+            const canvas = new OffscreenCanvas(Math.round(fullImg.naturalWidth * scale),
+                                               Math.round(fullImg.naturalHeight * scale));
             const ctx = canvas.getContext('2d');
             ctx.drawImage(fullImg, 0, 0, canvas.width, canvas.height);
             const blob = await canvas.convertToBlob({type: 'image/png'});
@@ -1159,9 +1212,10 @@ export class SauceZwiftMap extends EventTarget {
                 URL.revokeObjectURL(url);
                 throw e;
             }
-            finalImg._revokeURL = url;
+            finalImg.free = () => URL.revokeObjectURL(url);
         } else {
             finalImg = fullImg;
+            finalImg.free = () => {};
         }
         finalImg._scale = scale;
         return finalImg;
@@ -1190,7 +1244,13 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     _updateMapBackground = Common.asyncSerialize(async function() {
-        const {finalImg, fullImg} = await this._getMapBackgroundImages(this.courseId);
+        await this._pendingSetCourse;
+        const courseId = this.courseId;
+        const {finalImg, fullImg} = await this._getMapBackgroundImages(courseId);
+        if (courseId !== this.courseId) {
+            finalImg.free();
+            return;
+        }
         this._mapFullImage = fullImg;
         this._replaceBackgroundImage(finalImg);
     });
@@ -1198,10 +1258,8 @@ export class SauceZwiftMap extends EventTarget {
     _replaceBackgroundImage(img) {
         img.className = this._elements.mapBackground.className;
         img.style.setProperty('image-rendering', this.style === 'pixelated' ? 'pixelated' : 'auto');
-        const revokeURL = this._elements.mapBackground._revokeURL;
-        if (revokeURL) {
-            setTimeout(() => URL.revokeObjectURL(revokeURL), 1000);
-        }
+        const oldImg = this._elements.mapBackground;
+        setTimeout(() => oldImg.free(), 1000);
         this._elements.mapBackground.replaceWith(img);
         this._elements.mapBackground = img;
         this._updateGlobalTransition();
@@ -1250,74 +1308,96 @@ export class SauceZwiftMap extends EventTarget {
         return this._pauseTrackingRefCnt > 0;
     }
 
-    setCourse = Common.asyncSerialize(async function(courseId, {portalRoad}={}) {
-        const isPortal = portalRoad != null;
-        if (isPortal) {
-            if (courseId === this.courseId && this.portal && portalRoad === this.roadId) {
-                return;
-            }
-        } else if (courseId === this.courseId && !this.portal) {
-            return;
+    setCourse(courseId, {portalRoad}={}) {
+        if (courseId === this.courseId && this.portal === (portalRoad == null) &&
+            (portalRoad == null || portalRoad === this.roadId)) {
+            return this._pendingSetCourse;
+        }
+        this.courseId = courseId;
+        this.portal = portalRoad != null;
+        if (this.portal) {
+            this.roadId = portalRoad;
         }
         this.incPause();
-        try {
-            const {fullImg, finalImg} = await this._getMapBackgroundImages(courseId);
-            let roads, segments;
-            if (isPortal) {
-                let road = await Common.getRoad('portal', portalRoad);
-                if (!road) {
-                    console.error("Portal road unavailable:", portalRoad);
-                    const fakePath = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-                    road = {
-                        id: portalRoad,
-                        sports: [],
-                        path: fakePath,
-                        curvePath: new Curves.catmullRomPath(fakePath),
-                    };
+        const seq = ++this._setCourseSeq;
+        const p = this._pendingSetCourse = this._loadCourseAssets(courseId, portalRoad)
+            .then(assets => {
+                if (seq !== this._setCourseSeq) {
+                    console.debug("Course asset load invalidated");
+                    return;
                 }
-                roads = [road];
-                segments = [];
-            } else {
-                [roads, segments] = await Promise.all([
-                    Common.getRoads(courseId),
-                    Common.rpc.getCourseSegments(courseId)
-                ]);
-            }
-            this._setCourse({courseId, isPortal, fullImg, finalImg, roads, segments});
-        } finally {
-            this.decPause();
-        }
-        if (!this._renderLoopActive) {
-            this._renderLoopActive = true;
-            this._rafForRenderLoopBound();
-        }
-    });
+                this.worldMeta = this.worldList.find(x => x.courseId === courseId);
+                this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
+                this._mapFullImage = assets.fullImg;
+                this._roads = assets.roads.slice();
+                this._segments = assets.segments.slice();
+                this._resetElements();
+                if (portalRoad != null) {
+                    this._setPortalGeometry(courseId, assets.roads[0]);
+                } else {
+                    this._setCourseGeometry(courseId);
+                }
+                this._elements.pathLayersGroup.classList.toggle('rotated-coordinates',
+                                                                !!this.rotateCoordinates);
+                this.el.classList.toggle('portal', portalRoad != null);
+                this._setHeading(0);
+                this._setCenter(this.geoCenter);
+                this._replaceBackgroundImage(assets.finalImg);
+                this._renderRoads();
+                this._renderSegments();
+                if (portalRoad != null) {
+                    this.setActiveRoad(portalRoad);
+                }
+                if (!this._renderLoopActive) {
+                    this._renderLoopActive = true;
+                    this._rafForRenderLoopBound();
+                }
+                const ev = new Event('course');
+                ev.courseId = courseId;
+                ev.portalRoad = portalRoad;
+                this.dispatchEvent(ev);
+            })
+            .catch(e => {
+                console.error("Failed to load course assets:", e);
+                if (seq === this._setCourseSeq) {
+                    this.worldMeta = this.courseId = null;
+                    this.portal = false;
+                }
+            })
+            .finally(() => {
+                this.decPause();
+                if (this._pendingSetCourse === p) {
+                    this._pendingSetCourse = null;
+                }
+            });
+        return p;
+    }
 
-    _setCourse({courseId, isPortal, fullImg, finalImg, roads, segments}) {
-        // Do all the layout/paint affecting work here..
-        this._resetElements();
-        this._mapFullImage = fullImg;
-        this._roads = Array.from(roads);
-        this._segments = Array.from(segments);
-        this.worldMeta = this.worldList.find(x => x.courseId === courseId);
-        this.courseId = courseId;
-        this.portal = isPortal;
-        this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
-        if (isPortal) {
-            this._setPortalGeometry(courseId, roads[0]);
+    async _loadCourseAssets(courseId, portalRoad) {
+        const gettingBackground = this._getMapBackgroundImages(courseId);
+        let roads, segments;
+        if (portalRoad != null) {
+            let road = await Common.getRoad('portal', portalRoad);
+            if (!road) {
+                console.error("Portal road unavailable:", portalRoad);
+                const fakePath = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+                road = {
+                    id: portalRoad,
+                    sports: [],
+                    path: fakePath,
+                    curvePath: new Curves.catmullRomPath(fakePath),
+                };
+            }
+            roads = [road];
+            segments = [];
         } else {
-            this._setCourseGeometry(courseId);
+            [roads, segments] = await Promise.all([
+                Common.getRoads(courseId),
+                Common.rpc.getCourseSegments(courseId)
+            ]);
         }
-        this._elements.pathLayersGroup.classList.toggle('rotated-coordinates', !!this.rotateCoordinates);
-        this.el.classList.toggle('portal', isPortal);
-        this._setHeading(0);
-        this._setCenter(this.geoCenter);
-        this._replaceBackgroundImage(finalImg);
-        this._renderRoads(roads);
-        this._renderSegments(segments);
-        if (isPortal) {
-            this.setActiveRoad(roads[0].id);
-        }
+        const {fullImg, finalImg} = await gettingBackground;
+        return {fullImg, finalImg, roads, segments};
     }
 
     _setPortalGeometry(courseId, road) {
@@ -1373,10 +1453,9 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     _resetElements() {
-        this.clearPathHighlights();
+        this._clearActiveRoadOrRoutePaths();
         this._routeSig = this.routeId = this.route = this.roadId = null;
         Object.values(this._elements.intLayers).forEach(x => x.replaceChildren());
-        Object.values(this._elements.userLayers).forEach(x => x.replaceChildren());
         for (const ent of Array.from(this._ents.values()).filter(x => x.gc)) {
             this.removeEntity(ent);
         }
@@ -1424,7 +1503,61 @@ export class SauceZwiftMap extends EventTarget {
         return this.rotateCoordinates ? [-pos[1], pos[0], pos[2]] : pos;
     }
 
-    _createPath(points, loop, type='CatmullRom') {
+    _worldRotation() {
+        return this._heading - (this.rotateCoordinates ? 90 : 0);
+    }
+
+    _simplify(points, tolerance) {
+        const tolSq = tolerance * tolerance;
+        // 1. Linear pass: drop points too close to the last kept one
+        const r = [points[0]];
+        let prev = points[0];
+        for (let i = 1; i < points.length; i++) {
+            const p = points[i];
+            const dx = p[0] - prev[0], dy = p[1] - prev[1];
+            if (dx * dx + dy * dy > tolSq) {
+                r.push(p);
+                prev = p;
+            }
+        }
+        if (prev !== points.at(-1)) {
+            r.push(points[points.length - 1]);
+        }
+        // 2. Ramer–Douglas–Peucker (what a glorious set of names)
+        const keep = new Uint8Array(r.length); // XXX bench against Set and Array
+        keep[0] = keep[r.length - 1] = 1;
+        const stack = [0, r.length - 1];
+        while (stack.length) {
+            const last = stack.pop();
+            const first = stack.pop();
+            const {0: ax, 1: ay} = r[first];
+            const {0: bx, 1: by} = r[last];
+            const dx = bx - ax;
+            const dy = by - ay;
+            const distSq = dx * dx + dy * dy;
+            let maxD = tolSq;
+            let idx = -1;
+            for (let i = first + 1; i < last; i++) {
+                const {0: px, 1: py} = r[i];
+                let t = distSq ? ((px - ax) * dx + (py - ay) * dy) / distSq : 0;
+                t = t < 0 ? 0 : t > 1 ? 1 : t;
+                const ex = px - (ax + t * dx);
+                const ey = py - (ay + t * dy);
+                const d = ex * ex + ey * ey;
+                if (d > maxD) {
+                    maxD = d;
+                    idx = i;
+                }
+            }
+            if (idx !== -1) {
+                keep[idx] = 1;
+                stack.push(first, idx, idx, last);
+            }
+        }
+        return r.filter((_, i) => keep[i]); // XXX Bench against Array.push
+    }
+
+    _createPath({points, loop, type='Line', simplify}) {
         const fn = {
             CatmullRom: Curves.catmullRomPath,
             Bezier: Curves.cubicBezierPath,
@@ -1439,16 +1572,24 @@ export class SauceZwiftMap extends EventTarget {
                 return {toSVGPath: () => path || ''};
             }
         }[type];
+        if (simplify) {
+            const before = points.length;
+            const s = performance.now(); // XXX
+            points = this._simplify(points, typeof simplify === 'number' ? simplify : /*cm*/ 10);
+            const e = performance.now(); // XXX
+            if (e - s > 2) {
+                console.debug("simple:", e - s, simplify, before, '->', points.length);
+            }
+        }
         return fn(points, {loop});
     }
 
-    _renderRoads(roads) {
+    _renderRoads() {
         const roadDefs = this._elements.roadDefs;
         const {low: laneLayer, mid: styleLayer, gutters: guttersLayer} = this._elements.intLayers;
         // Because roads overlap and we want to style some of them differently this
         // makes multi-sport roads higher so we don't randomly style overlapping sections.
-        roads = roads.slice();
-        roads.sort((a, b) => a.sports.length - b.sports.length);
+        const roads = this._roads.toSorted((a, b) => a.sports.length - b.sports.length);
         for (const road of roads) {
             if ((!road.sports.includes('cycling') && !road.sports.includes('running')) || !road.isAvailable) {
                 continue;
@@ -1514,11 +1655,11 @@ export class SauceZwiftMap extends EventTarget {
         }
     }
 
-    _renderSegments(segments) {
+    _renderSegments() {
         const roadDefs = this._elements.roadDefs;
         const {shadows: shadowLayer, high: dirLayer} = this._elements.intLayers;
         this._segmentElsById.clear();
-        for (const seg of segments) {
+        for (const seg of this._segments) {
             const {0: start, 1: end} = seg.reverse ?
                 [seg.roadFinish, seg.roadStart] :
                 [seg.roadStart, seg.roadFinish];
@@ -1564,14 +1705,8 @@ export class SauceZwiftMap extends EventTarget {
         }
     }
 
-    latlngToPosition([lat, lon]) {
-        return this.worldMeta.flippedHack ? [
-            (lat - this.worldMeta.latOffset) * this.worldMeta.latDegDist * 100,
-            (lon - this.worldMeta.lonOffset) * this.worldMeta.lonDegDist * 100
-        ] : [
-            (lon - this.worldMeta.lonOffset) * this.worldMeta.lonDegDist * 100,
-            -(lat - this.worldMeta.latOffset) * this.worldMeta.latDegDist * 100
-        ];
+    latlngToPosition(latlng) {
+        return latlngToPosition(latlng, this.worldMeta);
     }
 
     setRoad(id) {
@@ -1581,19 +1716,19 @@ export class SauceZwiftMap extends EventTarget {
 
     clearRoute() {
         this.routeId = this.route = null;
-        this.clearPathHighlights();
+        this._clearActiveRoadOrRoutePaths();
     }
 
-    clearPathHighlights() {
-        this._pathHighlights.forEach(x => this.removeHighlightPath(x));
-        this._pathHighlights.length = 0;
+    _clearActiveRoadOrRoutePaths() {
+        this._activeRoadOrRoutePaths.forEach(x => this.removeHighlightPath(x));
+        this._activeRoadOrRoutePaths.length = 0;
     }
 
     setActiveRoad(id, reverse=this._roadReverse) {
         this.roadId = id;
         this._roadReverse = reverse;
         this.routeId = this.route = null;
-        this.clearPathHighlights();
+        this._clearActiveRoadOrRoutePaths();
         const road = this._roads.find(x => x.id === id);
         if (!road) {
             console.error('Road ID not found:', id);
@@ -1601,7 +1736,7 @@ export class SauceZwiftMap extends EventTarget {
         }
         const path = road.curvePath;
         const includeEdges = false;
-        this._pathHighlights.push(
+        this._activeRoadOrRoutePaths.push(
             this.addHighlightPath(path, `rd-gutters-${id}`, {includeEdges, extraClass: 'active-gutter'}),
             this.addHighlightPath(path, `rd-path-${id}`, {includeEdges, extraClass: 'active-path'}));
         this.setActiveSegments(this._segments
@@ -1614,7 +1749,7 @@ export class SauceZwiftMap extends EventTarget {
             console.warn("DEPRECATED use of laps argument");
             options = {showWeld: options > 1};
         }
-        this.clearPathHighlights();
+        this._clearActiveRoadOrRoutePaths();
         this.roadId = null;
         this.routeId = id;
         this.route = undefined;
@@ -1645,17 +1780,17 @@ export class SauceZwiftMap extends EventTarget {
         }
         // Add paths, lowest level -> highest..
         const tooltip = `Route: ${route.name}`;
-        this._pathHighlights.push(
+        this._activeRoadOrRoutePaths.push(
             this.addHighlightPath(fullPath, `rt-gutters-${id}`, {extraClass: 'active-gutter', tooltip}),
             this.addHighlightPath(lapPath, `rt-lap-${id}`, {extraClass: 'active-path', tooltip}));
         if (weldPath) {
-            this._pathHighlights.push(this.addHighlightPath(weldPath, `route-weld-${id}`, {
+            this._activeRoadOrRoutePaths.push(this.addHighlightPath(weldPath, `route-weld-${id}`, {
                 extraClass: 'route-weld',
                 tooltip: 'Route Lap Interlude'
             }));
         }
         if (leadinPath) {
-            this._pathHighlights.push(this.addHighlightPath(leadinPath, `rt-leadin-${id}`, {
+            this._activeRoadOrRoutePaths.push(this.addHighlightPath(leadinPath, `rt-leadin-${id}`, {
                 extraClass: 'route-leadin',
                 tooltip: 'Route Leadin',
             }));
@@ -1799,12 +1934,12 @@ export class SauceZwiftMap extends EventTarget {
         return pathObj;
     }
 
-    addHighlightLine(points, id, {loop, type, ...options}={}) {
-        return this.addHighlightPath(this._createPath(points, loop, type), id, options);
+    addHighlightLine(points, id, {loop, type, simplify, ...options}={}) {
+        return this.addHighlightPath(this._createPath({points, loop, type, simplify}), id, options);
     }
 
-    updateHighlightLine(pathObj, points, {loop, type, ...options}={}) {
-        return this.updateHighlightPath(pathObj, this._createPath(points, loop, type), options);
+    updateHighlightLine(pathObj, points, {loop, type, simplify, ...options}={}) {
+        return this.updateHighlightPath(pathObj, this._createPath({points, loop, type, simplify}), options);
     }
 
     removeHighlightPath(pathObj) {
@@ -1909,12 +2044,36 @@ export class SauceZwiftMap extends EventTarget {
         ent.togglePin(undefined, {hard: true});
     }
 
-    setTransitionDuration(ms) {
+    setAnimationDuration(ms) {
         this._mapTransition.setDuration(ms);
     }
 
-    getTransitionDuration(ms) {
+    getAnimationDuration(ms) {
         return this._mapTransition.duration;
+    }
+
+    setTransitionDuration(ms) {
+        console.warn('DEPRECATED by setAnimationDuration');
+        return this.setAnimationDuration(ms);
+    }
+
+    getTransitionDuration() {
+        console.warn('DEPRECATED by getAnimationDuration');
+        return this.getAnimationDuration();
+    }
+
+    disableAnimation() {
+        if (this.animation) {
+            this._mapTransition.incDisabled();
+            this.animation = false;
+        }
+    }
+
+    enableAnimation() {
+        if (!this.animation) {
+            this._mapTransition.decDisabled();
+            this.animation = true;
+        }
     }
 
     renderAthleteStates = Common.asyncSerialize(async states => {
@@ -2239,7 +2398,6 @@ export class SauceZwiftMap extends EventTarget {
                 }
             }
             if (layerScale !== this._layerScale || force) {
-                console.debug("Layer scale:", layerScale);
                 this._renderingEnts.length = 0;
                 for (const x of this._ents.values()) {
                     this._renderingEnts.push(x);
