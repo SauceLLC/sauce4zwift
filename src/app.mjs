@@ -103,10 +103,18 @@ function entropy(str) {
 
 
 export class SauceApp extends EventEmitter {
+
     _settings;
     _settingsKey = 'app-settings';
     _metricsPromise;
     _lastMetricsTS = 0;
+
+    _setttingFromRPCAllowlist = [
+        'updateChannel', 'webServerEnabled', 'webServerPort', 'gameConnectionEnabled',
+        'gpuEnabled', 'emulateFullscreenZwift', 'errorReporting', 'autoLapEvents',
+        'autoResetEvents', 'autoLap', 'autoLapMetric', 'autoLapInterval', 'autoLapIntervalUnits',
+        'powerZoneType', 'customPowerZones', 'sweetspotType'
+    ];
 
     constructor({appPath, logPath, isDEV, buildEnv={}}) {
         super();
@@ -121,11 +129,15 @@ export class SauceApp extends EventEmitter {
         RPC.register(function() {
             _this.resetStorageState.call(_this, /*sender*/ this);
         }, {name: 'resetStorageState'});
-        const rpcs = ['getSetting', 'setSetting', 'pollMetrics', 'getDebugInfo',
-            'getGameConnectionStatus', 'getWebServerURL', 'getVersion', 'getZwiftLoginInfo'];
+        const rpcs = [
+            'pollMetrics', 'getDebugInfo', 'getGameConnectionStatus',
+            'getWebServerURL', 'getVersion', 'getZwiftLoginInfo'
+        ];
         for (const x of rpcs) {
             RPC.register(this[x].bind(this), {name: x});
         }
+        RPC.register(this.getSettingFromRPC, {name: 'getSetting'});
+        RPC.register(this.setSettingFromRPC, {name: 'setSetting'});
     }
 
     getWebServerURL() {
@@ -155,7 +167,7 @@ export class SauceApp extends EventEmitter {
         if (!this._settings) {
             this._settings = Storage.get(this._settingsKey) || {};
         }
-        if (!Object.prototype.hasOwnProperty.call(this._settings, key) && def !== undefined) {
+        if (!Object.hasOwn(this._settings, key) && def !== undefined) {
             this._settings[key] = def;
             Storage.set(this._settingsKey, this._settings);
         }
@@ -169,6 +181,29 @@ export class SauceApp extends EventEmitter {
         this._settings[key] = value;
         Storage.set(this._settingsKey, this._settings);
         this.emit('setting-change', {key, value});
+    }
+
+    getSettingFromRPC(key) {
+        // Remove default setting capablility
+        if (arguments.length > 1) {
+            throw new TypeError("Default setting not allowed from RPC");
+        }
+        return this.getSetting(key);
+    }
+
+    async setSettingFromRPC(key, value) {
+        const sender = this;
+        console.warn("set Setting", sender, key, value);
+        if (JSON.stringify(value).length > 65536) {
+            throw new TypeError("Value Too Large");
+        }
+        if (!this._setttingFromRPCAllowlist.includes(key)) {
+            // TODO: Convert to a TypeError after a few releases
+            //throw new TypeError("Invalid settings key");
+            console.error("Invalid settings keys:", key);
+            await new Promise(r => setTimeout(r, 5000));
+        }
+        return this.setSettings(key, value);
     }
 
     _getMetrics(reentrant) {
