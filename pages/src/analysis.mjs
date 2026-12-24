@@ -3,7 +3,7 @@ import * as Common from './common.mjs';
 import * as Echarts from '../deps/src/echarts.mjs';
 import * as Theme from './echarts-sauce-theme.mjs';
 import * as Charts from './charts.mjs'; // XXX
-import {SauceZwiftMap, MapEntity} from './map.mjs';
+import {SauceZwiftMap, MapEntity, latlngToPosition} from './map.mjs';
 import * as Color from './color.mjs';
 import * as Fields from './fields.mjs';
 import * as SC from '../deps/src/saucecharts/index.mjs';
@@ -22,18 +22,39 @@ const q = new URLSearchParams(window.location.search);
 const athleteIdent = q.get('id') || 'self';
 const refreshInterval = Number(q.get('refresh') || 2) * 2000;
 
+
+const highlightLineColor = '#2885ffcc';
 const minVAMTime = 60;
 const chartLeftPad = 50;
+
+const pathSimplifyCM = 300;
 
 const lapSlices = [];
 const segmentSlices = [];
 const eventSlices = [];
-const streams = {};
-const positions = [];
+const streams = {
+    active: [],
+    altitude: [],
+    cadence: [],
+    distance: [],
+    draft: [],
+    hr: [],
+    power: [],
+    speed: [],
+    time: [],
+    wbal: [],
+    positions: [],  // computed from latlng
+    course: [],  // computed
+};
+
+const coursePartitions = [];
+const streamPartitions = [];
 const eventSubgroups = new Map();
 const segmentInfos = new Map();
 const rolls = {power: new Sauce.power.RollingPower(null, {idealGap: 1, maxGap: 15})};
-let courseId;
+const mapHistPaths = [];
+const mapHighlightPaths = [];
+let mapCourseId;
 let zwiftMap;
 let elevationChart;
 let streamStackCharts;
@@ -46,34 +67,35 @@ let sport;
 let powerZones;
 let worldList;
 let nationFlags;
-let lastStreamsTime;
-let geoOffset = 0;
 let selStart;
 let selEnd;
-let voidAutoCenter = false;
-let geoSelection;
+let autoCenterMap = true;
 let selectionSource;
 let selectionEntry;
 let segmentResults;
 let segmentResultsType;
 
 
+function hasSelection() {
+    return Number.isFinite(selStart) && Number.isFinite(selEnd) && selStart < selEnd;
+}
+
+
 function resetData() {
     lapSlices.length = 0;
     lapSlices._offt = null;
+    streamPartitions.length = 0;
     segmentSlices.length = 0;
     segmentSlices._offt = null;
     eventSlices.length = 0;
     eventSlices._offt = null;
-    positions.length = 0;
     eventSubgroups.clear();
     for (const x of Object.values(streams)) {
         x.length = 0;
     }
     rolls.power = new Sauce.power.RollingPower(null, {idealGap: 1, maxGap: 15});
-    geoOffset = 0;
-    voidAutoCenter = false;
-    sport = lastStreamsTime = selStart = selEnd = geoSelection = selectionSource = selectionEntry = undefined;
+    autoCenterMap = true;
+    sport = selStart = selEnd = selectionSource = selectionEntry = undefined;
 }
 
 
@@ -95,7 +117,25 @@ const peakFormatters = {
     draft: x => H.power(x, {suffix: true, html: true}),
 };
 
-const streamSeries = ['power', 'hr', 'speed', 'cadence', 'wbal', 'draft'].map(x => Charts.streamFields[x]);
+const streamSeries = [{
+    ...Charts.streamFields.power,
+    height: 100,
+}, {
+    ...Charts.streamFields.hr,
+    height: 60,
+}, {
+    ...Charts.streamFields.speed,
+    height: 45,
+}, {
+    ...Charts.streamFields.cadence,
+    height: 45,
+}, {
+    ...Charts.streamFields.wbal,
+    height: 45,
+}, {
+    ...Charts.streamFields.draft,
+    height: 45,
+}];
 
 
 let templateIds = 0;
@@ -135,7 +175,7 @@ function getSelectionStats() {
     }
     let powerRoll = rolls.power;
     let leadInKj = 0;
-    if (selStart != null) {
+    if (Number.isFinite(selStart)) {
         if (selStart === selEnd) {
             return;
         }
@@ -236,9 +276,7 @@ function getSelectionStats() {
 
 
 let selStatsState = {active: Promise.resolve()};
-let mapCenterTimeout;
 let streamStatsEls;
-let lastCenterSig;
 function schedUpdateSelectionStats() {
     if (!streamStatsEls) {
         streamStatsEls = new Map(Array.from(document.querySelectorAll(`.stream-stats .stat[data-id]`))
@@ -286,17 +324,6 @@ function schedUpdateSelectionStats() {
     const ready = selStatsState.active;
     selStatsState = state;
     state.active = ready.finally(run);
-    if (!mapCenterTimeout) {
-        mapCenterTimeout = setTimeout(() => {
-            mapCenterTimeout = null;
-            const sig = (selStart == null && selEnd == null) ? null : `${selStart}-${selEnd}`;
-            if (sig !== lastCenterSig || !voidAutoCenter) {
-                voidAutoCenter = false;
-                centerMap(geoSelection || positions.slice(geoOffset));
-                lastCenterSig = sig;
-            }
-        }, 500);
-    }
 }
 
 
@@ -328,19 +355,21 @@ function createElevationChart(el) {
         padding: [0, 0, 0, 0],
         tooltip: {
             linger: 0,
-            formatHeader: ({index}) => {
-                const time = streams.time[index];
-                return ttHeader(`<key>Time</key><value>${H.timer(time, {long: true, html: true})}</value>`);
-            },
+            formatHeader: ({index}) =>
+                ttHeader(`Dist: <b>${H.distance(streams.distance[index], {suffix: true, html: true})}</b>`),
             format: ({entry, index}) => {
                 const grade = (streams.altitude[index] - streams.altitude[index - 1]) /
                     (streams.distance[index] - streams.distance[index - 1]);
                 return ttValue(`
-                    <div><key>Dist</key><value>${H.distance(streams.distance[index],
-                                                            {suffix: true, html: true})}</value></div>
-                    <div><key>El</key><value>${H.elevation(entry.y, {suffix: true, html: true})}</value></div>
-                    <div><key>Grade</key><value>${H.number(grade * 100, {suffix: '%', fixed: true,
-                                                                         precision: 1, html: true})}</value></div>
+                    <div class="sc-tooltip-entry">
+                        <key>Elevation</key>
+                        <value>${H.elevation(entry.y, {suffix: true, html: true})}</value>
+                    </div>
+                    <div class="sc-tooltip-entry">
+                        <key>Grade</key>
+                        <value>${H.number(grade * 100, {suffix: '%', fixed: true,
+                                                        precision: 1, html: true})}</value>
+                    </div>
                 `);
             },
         },
@@ -356,44 +385,12 @@ function createElevationChart(el) {
             zoomType: null,
         },
     });
-    const geoMaskSegment = {
-        x: 0,
-        color: {
-            type: 'linear', // Prevent auto-gradient behavior..
-            colors: ['#eaf0ede0']
-        },
-    };
     chart.updateData = () => {
         const data = streams.altitude.map((x, i) => [streams.distance[i], x]);
-        chart.yMax = Math.max(30, Sauce.data.max(data.map(x => x[1])));
-        chart.yMin = Math.min(0, Sauce.data.min(data.map(x => x[1])));
-        const segments = [];
-        if (geoOffset) {
-            geoMaskSegment.width = streams.distance[geoOffset - 1];
-            segments.push(geoMaskSegment);
-        }
-        chart.setSegments(segments, {render: false});
+        chart.yMax = Math.max(100, Sauce.data.max(data.map(x => x[1])) + 100);
+        chart.yMin = Math.min(0, Sauce.data.min(data.map(x => x[1])) - 100);
         chart.setData(data);
     };
-    chart.addEventListener('brush', ev => {
-        if (ev.detail.source !== 'api') {
-            if (!ev.detail.active) {
-                selStart = null;
-                selEnd = null;
-            } else {
-                let x1 = ev.detail.xValueStart ?? chart.xCoordToValue(ev.detail.xCoordStart);
-                let x2 = ev.detail.xValueEnd ?? chart.xCoordToValue(ev.detail.xCoordEnd);
-                if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
-                    if (x1 > x2) {
-                        ({0: x2, 1: x1} = [x1, x2]);
-                    }
-                    selStart = Common.binarySearchClosest(streams.distance, x1);
-                    selEnd = Common.binarySearchClosest(streams.distance, x2);
-                }
-            }
-            document.dispatchEvent(new Event('brush'));
-        }
-    });
     return chart;
 }
 
@@ -415,7 +412,6 @@ function createStreamStackCharts(el) {
     const topPad = 30;
     const seriesPad = 6;
     const bottomPad = 2;
-    const height = 60;
 
     const powerZoneColors = new Map(Object.entries(Common.getPowerZoneColors(powerZones)).map(([k, v]) => {
         const color = SC.color.parse(v);
@@ -426,6 +422,7 @@ function createStreamStackCharts(el) {
     }));
     const charts = [];
     const ttHeader = makeHtmlToFragConverter();
+    let topOfft = 0;
     for (const [i, series] of streamSeries.entries()) {
         const first = i === 0;
         const last = i === streamSeries.length - 1;
@@ -445,9 +442,9 @@ function createStreamStackCharts(el) {
             parent: charts[0],
             title,
             color: series.color,
-            height,
+            height: series.height,
             padding: [
-                topPad + (seriesPad + height) * i,
+                topPad + seriesPad + topOfft,
                 0,
                 last ? bottomPad : 0,
                 chartLeftPad
@@ -487,10 +484,6 @@ function createStreamStackCharts(el) {
         });
 
         const powerSegments = [];
-        const geoMaskSegment = {
-            x: 0,
-            color: '#fff',
-        };
         const wbalSegment = {x: 0, y: 0, color: '#f00e'};
         chart.updateData = () => {
             const data = streams[series.id].map((x, i) => [streams.time[i] * 1000, x]);
@@ -504,14 +497,7 @@ function createStreamStackCharts(el) {
             if (series.domain[1] != null) {
                 chart.yMax = Math.max(series.domain[1], Sauce.data.max(data.map(x => x[1])));
             }
-            let baseSegments;
-            if (geoOffset) {
-                // + 1 geooffset shades the likely y value transition to 0/null
-                geoMaskSegment.width = streams.time[Math.min(streams.time.length - 1, geoOffset + 1)] * 1000;
-                baseSegments = [geoMaskSegment];
-            } else {
-                baseSegments = [];
-            }
+            const baseSegments = [];
             if (series.id === 'wbal') {
                 baseSegments.push(wbalSegment);
             }
@@ -556,27 +542,7 @@ function createStreamStackCharts(el) {
             }
             chart.setData(data);
         };
-
-        if (!charts.length) {
-            chart.addEventListener('brush', ev => {
-                if (ev.detail.source !== 'api') {
-                    if (!ev.detail.active) {
-                        selStart = selEnd = null;
-                    } else {
-                        let x1 = ev.detail.xValueStart ?? chart.xCoordToValue(ev.detail.xCoordStart);
-                        let x2 = ev.detail.xValueEnd ?? chart.xCoordToValue(ev.detail.xCoordEnd);
-                        if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
-                            if (x1 > x2) {
-                                ({0: x2, 1: x1} = [x1, x2]);
-                            }
-                            selStart = Common.binarySearchClosest(streams.time, x1 / 1000);
-                            selEnd = Common.binarySearchClosest(streams.time, x2 / 1000);
-                        }
-                    }
-                    document.dispatchEvent(new Event('brush'));
-                }
-            });
-        }
+        topOfft += series.height;
         charts.push(chart);
     }
     return charts;
@@ -788,18 +754,139 @@ function createPackTimeChart(el) {
 }
 
 
-function centerMap(positions) {
-    if (!positions.length) {
+function centerMap() {
+    if (!streams.positions.length) {
         zwiftMap.setCenter([0, 0]);
         zwiftMap.setZoom(0.5);
-    } else {
-        const xMin = Sauce.data.min(positions.map(x => x[0]));
-        const yMin = Sauce.data.min(positions.map(x => x[1]));
-        const xMax = Sauce.data.max(positions.map(x => x[0]));
-        const yMax = Sauce.data.max(positions.map(x => x[1]));
-        zwiftMap.setDragOffset([0, 0]);
-        zwiftMap.setBounds([xMin, yMax], [xMax, yMin], {padding: 0.18});
+        return;
     }
+    if (mapCourseId == null) {
+        return;
+    }
+    const sel = hasSelection() ? {startIndex: selStart, endIndex: selEnd} : null;
+    let xMin = Infinity;
+    let yMin = Infinity;
+    let xMax = -Infinity;
+    let yMax = -Infinity;
+    const startIndex = selStart ?? 0;
+    const endIndex = selEnd ?? streams.positions.length - 1;
+    for (let i = startIndex; i < endIndex + 1; i++) {
+        if (streams.course[i] !== mapCourseId) {
+            continue;
+        }
+        const pos = streams.positions[i];
+        xMin = Math.min(xMin, pos[0]);
+        yMin = Math.min(yMin, pos[1]);
+        xMax = Math.max(xMax, pos[0]);
+        yMax = Math.max(yMax, pos[1]);
+    }
+    console.warn("center map", xMin, yMax, xMax, yMin); // XXX
+    if (Number.isFinite(xMin) && Number.isFinite(yMin)) {
+        zwiftMap.setBounds([xMin, yMax], [xMax, yMin], {padding: [0.2, 0.2, 0.34]});
+    } // XXX else setCenter(0, 0); setZoom(0.5)?
+}
+
+
+function sliceOverlap(a, b) {
+    return Math.max(0, Math.min(a.endIndex, b.endIndex) - Math.max(a.startIndex, b.startIndex));
+}
+
+
+function updateMap() {
+    let courseId;
+    let sel;
+    if (hasSelection()) {
+        sel = {startIndex: selStart, endIndex: selEnd};
+        let mostOverlap = -1;
+        const tabs = {};
+        for (let i = 0; i < coursePartitions.length; i++) {
+            const p = coursePartitions[i];
+            const overlap = tabs[p.courseId] = sliceOverlap(sel, p) + (tabs[p.courseId] || 0);
+            if (overlap >= mostOverlap) {
+                courseId = p.courseId;
+                mostOverlap = overlap;
+            }
+        }
+    } else {
+        courseId = coursePartitions[coursePartitions.length - 1].courseId;
+    }
+    if (mapCourseId !== courseId) {
+        setMapCourse(courseId);
+        return;
+    }
+    let histCnt = 0;
+    let histAlterations;
+    for (let i = 0; i < streamPartitions.length; i++) {
+        const p = streamPartitions[i];
+        if (p.courseId !== courseId) {
+            continue;
+        }
+        const positions = streams.positions.slice(p.startIndex, p.endIndex + 1);
+        const simplify = positions.length > 1000 ? pathSimplifyCM : 0;
+        let path = mapHistPaths[histCnt];
+        if (path?.courseId !== courseId || path.startIndex !== p.startIndex || path.endIndex !== p.endIndex) {
+            histAlterations = true;
+            if (path) {
+                zwiftMap.updateHighlightLine(path, positions, {simplify});
+            } else {
+                path = zwiftMap.addHighlightLine(positions, `history-${histCnt}`, {simplify, layer: 'low'});
+                mapHistPaths.push(path);
+            }
+            path.courseId = courseId;
+            path.startIndex = p.startIndex;
+            path.endIndex = p.endIndex;
+        }
+        histCnt++;
+    }
+    for (let i = histCnt; i < mapHistPaths.length; i++) {
+        zwiftMap.removeHighlightLine(mapHistPaths[i]);
+    }
+    mapHistPaths.length = histCnt;
+    if (histAlterations) {
+        zwiftMap.startEnt.setPosition(streams.positions[mapHistPaths[0].startIndex]);
+        zwiftMap.endEntity.setPosition(streams.positions[mapHistPaths[mapHistPaths.length - 1].endIndex]);
+    }
+    let hiCnt = 0;
+    if (sel) {
+        for (let i = 0; i < streamPartitions.length; i++) {
+            const p = streamPartitions[i];
+            if (p.courseId !== courseId || !sliceOverlap(sel, p)) {
+                continue;
+            }
+            const startIndex = Math.max(sel.startIndex, p.startIndex);
+            const endIndex = Math.min(sel.endIndex, p.endIndex);
+            const positions = streams.positions.slice(startIndex, endIndex + 1);
+            const simplify = positions.length > 1000 ? pathSimplifyCM : 0;
+            let path = mapHighlightPaths[hiCnt];
+            if (path?.courseId !== courseId || path.startIndex !== startIndex || path.endIndex !== endIndex) {
+                if (path) {
+                    zwiftMap.updateHighlightLine(path, positions, {simplify});
+                } else {
+                    path = zwiftMap.addHighlightLine(positions, `highlight-${hiCnt}`,
+                                                     {simplify, color: highlightLineColor});
+                    mapHighlightPaths.push(path);
+                }
+                path.courseId = courseId;
+                path.startIndex = startIndex;
+                path.endIndex = endIndex;
+            }
+            hiCnt++;
+        }
+    }
+    for (let i = hiCnt; i < mapHighlightPaths.length; i++) {
+        zwiftMap.removeHighlightLine(mapHighlightPaths[i]);
+    }
+    mapHighlightPaths.length = hiCnt;
+}
+
+
+function setMapCourse(courseId) {
+    mapCourseId = courseId;
+    const title = worldList.find(x => x.courseId === courseId)?.name;
+    document.querySelector('#world-map-title').textContent = title || '';
+    zwiftMap.setDragOffset(0, 0);
+    autoCenterMap = true; // must follow set-drag-offset
+    zwiftMap.setCourse(courseId);  // bg okay, use `course` event for updates
 }
 
 
@@ -846,15 +933,27 @@ export async function main() {
         zoomPriorityTilt: false,
     });
     window.zwiftMap = zwiftMap; // debug
-    zwiftMap.addEventListener('drag', ev => voidAutoCenter ||= ev.isUserInteraction);
-    zwiftMap.addEventListener('zoom', ev => voidAutoCenter ||= ev.isUserInteraction);
+    new ResizeObserver(() => {
+        if (autoCenterMap) {
+            centerMap();
+        }
+    }).observe(zwiftMap.el);
+    zwiftMap.addEventListener('drag', ev => autoCenterMap &&= !ev.isUserInteraction);
+    zwiftMap.addEventListener('zoom', ev => autoCenterMap &&= !ev.isUserInteraction);
+    zwiftMap.addEventListener('course', ev => {
+        if (autoCenterMap) {
+            centerMap();
+        }
+        updateMap();
+    });
     zwiftMap.startEnt = new MapEntity('start');
+    zwiftMap.startEnt.transition.incDisabled();
     zwiftMap.addEntity(zwiftMap.startEnt);
     zwiftMap.endEntity = new MapEntity('end');
-    zwiftMap.endEntity.transition.setDuration(0);
+    zwiftMap.endEntity.transition.incDisabled();
     zwiftMap.addEntity(zwiftMap.endEntity);
     zwiftMap.cursorEntity = new MapEntity('cursor');
-    zwiftMap.cursorEntity.transition.setDuration(0);
+    zwiftMap.cursorEntity.transition.incDisabled();
     zwiftMap.addEntity(zwiftMap.cursorEntity);
 
     document.querySelector('#map-resizer').addEventListener('pointerdown', ev => {
@@ -925,7 +1024,7 @@ export async function main() {
             selectionEntry = entry;
             selectionSource = source;
             row.classList.add('selected');
-            setSelection(entry.startIndex, entry.endIndex);
+            setSelection(entry);
             if (source === 'segments') {
                 row.parentElement.querySelectorAll(':scope > .expanded')
                     .forEach(x => x.classList.remove('expanded'));
@@ -980,58 +1079,74 @@ export async function main() {
         }
     });
 
-    streamStackCharts[0].addEventListener('brush', ev =>
-        void elevationChart.setBrush((selStart == null || selEnd == null) ? null : {
-            xValueStart: streams.distance[selStart],
-            xValueEnd: streams.distance[selEnd],
-        }));
-    let brushPath;
-    let mapHiUpdateTO;
-    let setZoomAF;
-    elevationChart.addEventListener('brush', ev => {
-        const hasZoom = selStart != null && selStart < selEnd;
-        if (hasZoom) {
-            geoSelection = geoOffset < selEnd ?
-                positions.slice(Math.max(geoOffset, selStart), selEnd) :
-                null;
-            if (geoSelection) {
-                if (!brushPath) {
-                    brushPath = zwiftMap.addHighlightLine(geoSelection, 'selection', {type: 'Line', color: '#2885ffcc'});
-                } else if (!mapHiUpdateTO) {
-                    // Expensive call with large datasets.  Throttle a bit...
-                    mapHiUpdateTO = setTimeout(() => {
-                        mapHiUpdateTO = null;
-                        zwiftMap.updateHighlightLine(brushPath, geoSelection, {type: 'Line'});
-                    }, Math.min(1500, Math.max(200, geoSelection.length / 10)));
+    const priStackChart = streamStackCharts[0];
+    priStackChart.addEventListener('brush', ev => {
+        if (ev.detail.source === 'api') {
+            return;
+        }
+        if (!ev.detail.active) {
+            selStart = selEnd = null;
+        } else {
+            let x1 = ev.detail.xValueStart ?? priStackChart.xCoordToValue(ev.detail.xCoordStart);
+            let x2 = ev.detail.xValueEnd ?? priStackChart.xCoordToValue(ev.detail.xCoordEnd);
+            if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
+                if (x1 > x2) {
+                    ({0: x2, 1: x1} = [x1, x2]);
                 }
+                selStart = Common.binarySearchClosest(streams.time, x1 / 1000);
+                selEnd = Common.binarySearchClosest(streams.time, x2 / 1000);
             }
         }
-        if ((!hasZoom || !geoSelection) && brushPath) {
-            clearTimeout(mapHiUpdateTO);
-            mapHiUpdateTO = null;
-            zwiftMap.removeHighlightLine(brushPath);
-            brushPath = null;
-            geoSelection = null;
-        }
+        elevationChart.setBrush(hasSelection() ? {
+            xValueStart: streams.distance[selStart],
+            xValueEnd: streams.distance[selEnd],
+        } : null);
+    });
+
+    let setZoomAF;
+    elevationChart.addEventListener('brush', ev => {
         if (ev.detail.source !== 'api') {
+            if (!ev.detail.active) {
+                selStart = selEnd = null;
+            } else {
+                let x1 = ev.detail.xValueStart ?? elevationChart.xCoordToValue(ev.detail.xCoordStart);
+                let x2 = ev.detail.xValueEnd ?? elevationChart.xCoordToValue(ev.detail.xCoordEnd);
+                if (x1 !== x2 && Number.isFinite(x1) && Number.isFinite(x2)) {
+                    if (x1 > x2) {
+                        ({0: x2, 1: x1} = [x1, x2]);
+                    }
+                    selStart = Common.binarySearchClosest(streams.distance, x1);
+                    selEnd = Common.binarySearchClosest(streams.distance, x2);
+                }
+            }
             cancelAnimationFrame(setZoomAF);
             setZoomAF = requestAnimationFrame(() => {
-                for (const chart of streamStackCharts) {
-                    if (selStart != null && selStart < selEnd) {
-                        chart.setZoom({
-                            xValueRange: [
-                                streams.time[selStart] * 1000,
-                                streams.time[selEnd] * 1000
-                            ]
-                        });
-                    } else {
-                        chart.setZoom();
-                    }
+                const zoom = hasSelection() ?
+                    {xValueRange: [streams.time[selStart] * 1000, streams.time[selEnd] * 1000]} :
+                    null;
+                for (let i = 0; i < streamStackCharts.length; i++) {
+                    streamStackCharts[i].setZoom(zoom);
                 }
             });
         }
+        updateMap();
         schedUpdateSelectionStats();
     });
+        
+    let wasBrushing = false;
+    function onPointerBrush(ev) {
+        if (ev.detail.source !== 'pointer') {
+            return;
+        }
+        const brushing = ev.detail.livePointer;
+        if (brushing !== wasBrushing) {
+            document.dispatchEvent(new Event(brushing ? 'brushing-started' : 'brushing-finished'));
+        }
+        wasBrushing = brushing;
+    }
+
+    elevationChart.addEventListener('brush', onPointerBrush);
+    priStackChart.addEventListener('brush', onPointerBrush);
 
     function onTooltip(ev) {
         const {x, chart, source, active} = ev.detail;
@@ -1041,8 +1156,8 @@ export async function main() {
         const otherChart = chart === elevationChart ? streamStackCharts[0] : elevationChart;
         if (active) {
             const index = chart.findNearestFromXCoord(x)?.index;
-            const pos = positions[index];
-            const showOnMap = pos != null && index >= geoOffset;
+            const pos = streams.positions[index];
+            const showOnMap = pos != null && streams.course[index] === mapCourseId;
             if (showOnMap) {
                 zwiftMap.cursorEntity.setPosition(pos);
             }
@@ -1056,13 +1171,14 @@ export async function main() {
 
     elevationChart.addEventListener('tooltip', onTooltip);
     streamStackCharts[0].addEventListener('tooltip', onTooltip);
-    document.addEventListener('brush', () => {
+    document.addEventListener('brushing-started', () => {
         if (selectionSource) {
             selectionSource = selectionEntry = null;
             deselectAllSources();
             packTimeChart.updateData();
         }
     });
+    document.addEventListener('brushing-finished', () => centerMap());
 
     updateLoop();
 }
@@ -1083,26 +1199,25 @@ function deselectAllSources() {
 }
 
 
-function setSelection(startIndex, endIndex) {
-    selStart = startIndex;
-    selEnd = endIndex;
-    elevationChart.setBrush((selStart == null || selEnd == null) ? null : {
-        xValueStart: streams.distance[selStart],
-        xValueEnd: streams.distance[selEnd],
-    });
+function setSelection(entry) {
+    selStart = entry?.startIndex ?? null;
+    selEnd = entry?.endIndex ?? null;
+    let elBrush, streamZoom;
+    if (hasSelection()) {
+        elBrush = {
+            xValueStart: streams.distance[selStart],
+            xValueEnd: streams.distance[selEnd],
+        };
+        streamZoom = {
+            xValueRange: [streams.time[selStart] * 1000, streams.time[selEnd] * 1000]
+        };
+    }
+    elevationChart.setBrush(elBrush);
     for (const x of streamStackCharts) {
-        if (selStart != null && selStart < selEnd) {
-            x.setZoom({
-                xValueRange: [
-                    streams.time[selStart] * 1000,
-                    streams.time[selEnd] * 1000
-                ]
-            });
-        } else {
-            x.setZoom();
-        }
+        x.setZoom(streamZoom);
     }
     packTimeChart.updateData();
+    document.dispatchEvent(new Event('brushing-finished'));
 }
 
 
@@ -1366,7 +1481,7 @@ function replaceObject(target, source) {
 async function updateAllData({reset}={}) {
     const [newAthleteData, newStreams, newLaps, newSegments, newEvents] = await Promise.all([
         Common.rpc.getAthleteData(athleteIdent),
-        Common.rpc.getAthleteStreams(athleteIdent, {startTime: lastStreamsTime}),
+        Common.rpc.getAthleteStreams(athleteIdent, {startTime: streams.time.at(-1) + 1e-6 || 0}),
         Common.rpc.getAthleteLaps(athleteIdent, {endTime: lapSlices._offt, active: true}),
         Common.rpc.getAthleteSegments(athleteIdent, {endTime: segmentSlices._offt, active: true}),
         Common.rpc.getAthleteEvents(athleteIdent, {endTime: eventSlices._offt, active: true}),
@@ -1376,7 +1491,7 @@ async function updateAllData({reset}={}) {
         athleteData: athleteData?.created !== newAthleteData?.created,
         sport: sport !== newAthleteData?.state?.sport,
     };
-    if (changed.athleteData && lastStreamsTime) {
+    if (changed.athleteData && streams.time.length) {
         console.debug("Data reset detected");
         resetData();
         deselectAllSources();
@@ -1390,13 +1505,13 @@ async function updateAllData({reset}={}) {
     }
     if (newLaps?.length) {
         changed.laps = true;
-        for (const x of newLaps) {
-            const existingIdx = lapSlices.findIndex(xx => xx.id === x.id);
+        for (const lap of newLaps) {
+            const existingIdx = lapSlices.findLastIndex(x => x.id === lap.id);
             if (existingIdx !== -1) {
-                replaceObject(lapSlices[existingIdx], x);
+                replaceObject(lapSlices[existingIdx], lap);
             } else {
-                console.debug("New lap found:", lapSlices.length, x.id);
-                lapSlices.push(x);
+                console.debug("New lap found:", lapSlices.length, lap.id);
+                lapSlices.push(lap);
             }
         }
         lapSlices._offt = Math.max(...lapSlices.filter(x => !x.active).map(x => x.end));
@@ -1408,38 +1523,97 @@ async function updateAllData({reset}={}) {
             athlete = athleteData.athlete;
             console.debug("Athlete updated:", athlete?.fullname);
         }
-        if (athleteData.courseId !== courseId) {
-            changed.course = true;
-            courseId = athleteData.courseId;
-            geoOffset = 0;
-            for (let i = lapSlices.length - 2; i >= 0; i--) {
-                if (lapSlices[i].courseId !== courseId) {
-                    geoOffset = lapSlices[i + 1].startIndex;
-                    break;
-                }
-            }
-            console.debug("Setting course to:", courseId);
-            console.debug("Course geo offset:", geoOffset);
-        }
-    } else {
-        if (courseId != null) {
-            console.debug("Athlete data is no longer available");
-            changed.course = true;
-            courseId = undefined;
-            geoOffset = 0;
-        }
     }
     if (newStreams?.time?.length) {
         changed.streams = true;
-        for (const [k, stream] of Object.entries(newStreams)) {
-            if (!streams[k]) {
-                streams[k] = [];
-            }
-            for (const x of stream) {
-                streams[k].push(x);
+        newStreams.positions = [];
+        newStreams.course = [];
+        coursePartitions.length = 0;
+        for (const l of lapSlices) {
+            const tail = coursePartitions.at(-1);
+            if (!tail || tail.courseId !== l.courseId) {
+                coursePartitions.push({courseId: l.courseId, startIndex: l.startIndex, endIndex: l.endIndex});
+            } else {
+                tail.endIndex = l.endIndex;
             }
         }
-        lastStreamsTime = newStreams.time.at(-1) + 1e-6;
+        let posOfft = 0;
+        for (const cPart of coursePartitions) {
+            if (cPart.endIndex < streams.positions.length + posOfft) {
+                console.warn("skip course range:", cPart.courseId, cPart.startIndex, cPart.endIndex, streams.positions.length, posOfft);
+                continue;
+            }
+            const tailPart = streamPartitions.at(-1);
+            if (!tailPart || tailPart.courseId !== cPart.courseId) {
+                streamPartitions.push({
+                    courseId: cPart.courseId,
+                    startIndex: cPart.startIndex,
+                    endIndex: cPart.endIndex,
+                });
+            } else if (tailPart.startIndex === cPart.startIndex) {
+                if (tailPart.endIndex === cPart.endIndex) debugger;
+                if (tailPart.endIndex > cPart.endIndex) debugger;
+                tailPart.endIndex = cPart.endIndex;
+            } else {
+                debugger;
+            }
+            const worldMeta = worldList.find(x => x.courseId === cPart.courseId);
+            const rangeLen = cPart.endIndex + 1 - streams.positions.length;
+            for (let i = posOfft; i < rangeLen; i++) {
+                const pos = latlngToPosition(newStreams.latlng[i], worldMeta);
+                newStreams.positions.push([Math.round(pos[0]), Math.round(pos[1])]);
+                newStreams.course.push(cPart.courseId);
+            }
+            posOfft = rangeLen;
+        }
+        if (!Object.values(newStreams).every(x => x.length === newStreams.time.length)) {
+            console.error('Unaligned streams, unable to continue', newStreams);
+            throw Error("Invalid Stream Data");
+        }
+        let prevPos = streams.positions.at(-1) ?? newStreams.positions[0];
+        let prevTime = streams.time.at(-1) ?? newStreams.time[0];
+        const maxKph = 200;  // exceeding this is a teleport, partition it
+        const maxMpsSq = (maxKph / 3.6) ** 2;
+        const baseIdx = streams.time.length;
+        for (let i = 0; i < newStreams.time.length; i++) {
+            const pos = newStreams.positions[i];
+            const dpx = (pos[0] - prevPos[0]) / 100;  // cm -> m
+            const dpy = (pos[1] - prevPos[1]) / 100;  // cm -> m
+            const dPosDistSq = (dpx * dpx) + (dpy * dpy);
+            const dt = newStreams.time[i] - prevTime;
+            const mpsSq = dPosDistSq / (dt * dt);
+            if (mpsSq > maxMpsSq) {
+                const idx = baseIdx + i;
+                const part = streamPartitions.find(x => x.startIndex <= idx && x.endIndex >= idx);
+                if (!part) {
+                    throw new Error("Internal Error");
+                }
+                if (part.startIndex !== idx) {
+                    streamPartitions.splice(streamPartitions.indexOf(part) + 1, 0, {
+                        courseId: part.courseId,
+                        startIndex: idx,
+                        endIndex: part.endIndex,
+                    });
+                    part.endIndex = idx - 1;
+                }
+            }
+            streams.positions.push(pos);
+            streams.course.push(newStreams.course[i]);
+            streams.active.push(newStreams.active[i]);
+            streams.altitude.push(newStreams.altitude[i]);
+            streams.cadence.push(newStreams.cadence[i]);
+            streams.distance.push(newStreams.distance[i]);
+            streams.draft.push(newStreams.draft[i]);
+            streams.hr.push(newStreams.hr[i]);
+            streams.speed.push(newStreams.speed[i]);
+            streams.time.push(newStreams.time[i]);
+            streams.wbal.push(newStreams.wbal[i]);
+            const watts = newStreams.power[i];
+            streams.power.push(watts);
+            rolls.power.add(newStreams.time[i], (watts || newStreams.active[i]) ? watts : new Sauce.data.Pad(watts));
+            prevPos = pos;
+            prevTime = newStreams.time[i];
+        }
     }
     if (newSegments?.length) {
         changed.segments = true;
@@ -1511,25 +1685,26 @@ async function updateAll() {
     if (!Common.isVisible()) {
         return;
     }
-    const changed = await updateAllData();
+    await renderAllUpdates(await updateAllData());
+}
+
+
+async function renderAllUpdates(changed) {
     if (changed.athlete) {
         updateTitle(athlete);
     }
     if (changed.sport || changed.reset) {
         Charts.setSport(sport);
     }
-    if (changed.course || changed.reset) {
-        const title = worldList.find(x => x.courseId === courseId)?.name;
-        document.querySelector('#world-map-title').textContent = title || '';
-        zwiftMap.setDragOffset(0, 0);
-        voidAutoCenter = false; // must follow set-drag-offset
-        if (zwiftMap.histPath) {
-            zwiftMap.removeHighlightLine(zwiftMap.histPath);
-            zwiftMap.histPath = null;
+    if (changed.reset) {
+        for (const x of mapHistPaths) {
+            zwiftMap.removeHighlightLine(x);
         }
-        if (courseId != null) {
-            await zwiftMap.setCourse(courseId);
+        mapHistPaths.length = 0;
+        for (const x of mapHighlightPaths) {
+            zwiftMap.removeHighlightLine(x);
         }
+        mapHighlightPaths.length = 0;
     }
     if (changed.athleteData || changed.reset) {
         document.querySelector('#content').classList.toggle('no-data', !athleteData);
@@ -1542,21 +1717,46 @@ async function updateAll() {
             console.debug("Athlete-data not available");
         }
     }
+    let doSetSelection;
+    if (changed.segments || changed.reset) {
+        if (selectionSource === 'segments') {
+            doSetSelection = true;
+            if (!segmentSlices.includes(selectionEntry)) {
+                selectionSource = selectionEntry = null;
+            }
+        }
+        renderSegments();  // bg okay
+    }
+    if (changed.laps || changed.reset) {
+        if (selectionSource === 'laps') {
+            doSetSelection = true;
+            if (!lapSlices.includes(selectionEntry)) {
+                selectionSource = selectionEntry = null;
+            }
+        }
+        renderSurgicalTemplate('section.laps-holder', templates.lapsList, {
+            streams,
+            lapSlices,
+            selected: lapSlices.indexOf(selectionEntry),
+        });  // bg okay
+    }
+    if (changed.events || changed.reset) {
+        if (selectionSource === 'events') {
+            doSetSelection = true;
+            if (!eventSlices.includes(selectionEntry)) {
+                selectionSource = selectionEntry = null;
+            }
+        }
+        renderSurgicalTemplate('section.events-holder', templates.eventsList, {
+            streams,
+            eventSlices,
+            selected: eventSlices.indexOf(selectionEntry),
+        });  // bg okay
+        document.querySelector('section.events-holder').classList.toggle('empty', !eventSlices.length);
+    }
     if (changed.streams || changed.reset) {
-        if (streams.time?.length) {
-            for (let i = positions.length; i < streams.time.length; i++) {
-                positions.push(zwiftMap.latlngToPosition(streams.latlng[i]).map(Math.round));
-                const p = streams.power[i];
-                rolls.power.add(streams.time[i], (p || streams.active[i]) ? p : new Sauce.data.Pad(p));
-            }
-            const coursePositions = positions.slice(geoOffset);
-            zwiftMap.startEnt.setPosition(coursePositions[0]);
-            zwiftMap.endEntity.setPosition(coursePositions.at(-1));
-            if (!zwiftMap.histPath) {
-                zwiftMap.histPath = zwiftMap.addHighlightLine(coursePositions, 'history', {type: 'Line', layer: 'low'});
-            } else {
-                zwiftMap.updateHighlightLine(zwiftMap.histPath, coursePositions, {type: 'Line'});
-            }
+        if (!selectionEntry) {
+            doSetSelection = true;
         }
         for (const x of streamStackCharts) {
             x.updateData();
@@ -1567,52 +1767,8 @@ async function updateAll() {
         schedUpdateSelectionStats();
         updatePeaksTemplate();  // bg okay
     }
-    if (changed.segments || changed.reset) {
-        if (selectionSource === 'segments') {
-            const selected = segmentSlices.indexOf(selectionEntry);
-            if (selected < 0) {
-                selectionSource = selectionEntry = null;
-                setSelection();
-            } else {
-                setSelection(selectionEntry.startIndex, selectionEntry.endIndex);
-            }
-        }
-        renderSegments();  // bg okay
-    }
-    if (changed.laps || changed.reset) {
-        let selected;
-        if (selectionSource === 'laps') {
-            selected = lapSlices.indexOf(selectionEntry);
-            if (selected < 0) {
-                selectionSource = selectionEntry = null;
-                setSelection();
-            } else {
-                setSelection(selectionEntry.startIndex, selectionEntry.endIndex);
-            }
-        }
-        renderSurgicalTemplate('section.laps-holder', templates.lapsList, {
-            streams,
-            lapSlices,
-            selected,
-        });  // bg okay
-    }
-    if (changed.events || changed.reset) {
-        let selected;
-        if (selectionSource === 'events') {
-            selected = eventSlices.indexOf(selectionEntry);
-            if (selected < 0) {
-                selectionSource = selectionEntry = null;
-                setSelection();
-            } else {
-                setSelection(selectionEntry.startIndex, selectionEntry.endIndex);
-            }
-        }
-        renderSurgicalTemplate('section.events-holder', templates.eventsList, {
-            streams,
-            eventSlices,
-            selected,
-        });  // bg okay
-        document.querySelector('section.events-holder').classList.toggle('empty', !eventSlices.length);
+    if (doSetSelection) {
+        setSelection(selectionEntry);
     }
     renderSurgicalTemplate('header.overview', templates.overview, {nationFlags});  // bg okay
 }

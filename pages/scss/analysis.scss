@@ -350,7 +350,7 @@ section.analysis {
 }
 
 #map-wrap {
-    height: clamp(150px, 25vh, 500px);
+    height: clamp(180px, 28vh, 600px);
     display: flex;
     flex-direction: column;
     border-radius: 0.28rem;
@@ -376,6 +376,7 @@ section.analysis {
         cursor: ns-resize;
         background-color: color.shade(intrinsic, 15%);
         display: flex;
+        user-select: none;
         justify-content: center;
         align-items: center;
         font-size: 0.8em;
