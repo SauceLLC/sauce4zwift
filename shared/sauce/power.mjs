@@ -299,22 +299,28 @@ export class RollingPower extends sauce.data.RollingAverage {
         });
         if (!options.reset) {
             if (this._inlineNP && options.inlineNP !== false) {
-                this._copyInlineState('_inlineNP', instance);
+                const src = this._inlineNP;
+                instance._inlineNP = {
+                    count: src.count,
+                    rollSize: src.rollSize,
+                    rollSum: src.rollSum,
+                    slot: src.slot,
+                    total: src.total,
+                    roll: src.roll && src.roll.slice(),
+                    saved: src.saved && src.saved.slice(),
+                };
             }
             if (this._inlineXP && options.inlineXP !== false) {
-                this._copyInlineState('_inlineXP', instance);
+                const src = this._inlineXP;
+                // TODO: If we start using in hot path, unroll like inlineNP for ~50% speed bump
+                instance._inlineXP = {
+                    ...src,
+                    saved: src.saved && src.saved.slice(),
+                    roll: src.roll && src.roll.slice(),
+                };
             }
         }
         return instance;
-    }
-
-    _copyInlineState(key, target) {
-        const src = this[key];
-        target[key] = {
-            ...src,
-            saved: src.saved && Array.from(src.saved),
-            roll: src.roll && Array.from(src.roll),
-        };
     }
 }
 
