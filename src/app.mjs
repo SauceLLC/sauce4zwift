@@ -136,8 +136,8 @@ export class SauceApp extends EventEmitter {
         for (const x of rpcs) {
             RPC.register(this[x].bind(this), {name: x});
         }
-        RPC.register(this.getSettingFromRPC, {name: 'getSetting'});
-        RPC.register(this.setSettingFromRPC, {name: 'setSetting'});
+        RPC.register(this.getSettingFromRPC.bind(this), {name: 'getSetting'});
+        RPC.register(this.setSettingFromRPC.bind(this), {name: 'setSetting'});
     }
 
     getWebServerURL() {
