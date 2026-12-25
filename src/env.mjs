@@ -15,6 +15,9 @@ const _roadCurvePaths = new Map();
 const _coursesByWorld = new Map();
 let _equipmentOverrides;
 
+const maxWebMercLat = 85.0511287798066;
+
+
 export const realWorldCourseId = -2;
 export const worldMetas = {
     [realWorldCourseId]: {
@@ -262,11 +265,11 @@ export function getCourseRoutes(courseId) {
 }
 
 
-export function webMercatorProjection([lat, lng]) {
-    let siny = Math.sin((lat * Math.PI) / 180);
-    siny = Math.min(Math.max(siny, -0.9999), 0.9999);
+export function webMercatorProjection(latlng) {
+    const lat = Math.max(-maxWebMercLat, Math.min(maxWebMercLat, latlng[0]));
+    const siny = Math.sin(lat * Math.PI / 180);
     return [
-        0.5 + lng / 360,
+        0.5 + latlng[1] / 360,
         0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI),
     ];
 }
