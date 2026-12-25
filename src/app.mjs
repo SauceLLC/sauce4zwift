@@ -203,7 +203,7 @@ export class SauceApp extends EventEmitter {
             console.error("Invalid settings keys:", key);
             await new Promise(r => setTimeout(r, 5000));
         }
-        return this.setSettings(key, value);
+        return this.setSetting(key, value);
     }
 
     _getMetrics(reentrant) {
