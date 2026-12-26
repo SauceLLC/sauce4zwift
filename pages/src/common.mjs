@@ -1377,18 +1377,14 @@ export async function initNationFlags() {
         throw new Error('Failed to get country data: ' + r.status);
     }
     const data = await r.json();
+    data.push(
+        {id: 900, alpha2: 'gb-sct', en: 'Scotland'},
+        {id: 901, alpha2: 'gb-wls', en: 'Wales'},
+        {id: 902, alpha2: 'gb-eng', en: 'England'},
+        {id: 903, alpha2: 'gb-nir', en: 'Northern Ireland'}
+    );
     _nations = Object.fromEntries(data.map(({id, en}) => [id, en]));
     _flags = Object.fromEntries(data.map(({id, alpha2}) => [id, `deps/flags/${alpha2}.png`]));
-    const ukNations = [
-        [900, 'gb-sct', 'Scotland'],
-        [901, 'gb-wls', 'Wales'],
-        [902, 'gb-eng', 'England'],
-        [903, 'gb-nir', 'Northern Ireland'],
-    ];
-    for (const [id, alpha2, name] of Object.entries(ukNations)) {
-        _flags[id] = `images/flags/${alpha2}.png`;
-        _nations[id] = name;
-    }
     return {nations: _nations, flags: _flags};
 }
 
