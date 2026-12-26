@@ -429,7 +429,7 @@ class ZonesAccumulator extends TimeSeriesAccumulator {
 }
 
 
-class Event {
+class AsyncEvent {
     constructor() {
         this.clear();
     }
@@ -506,8 +506,9 @@ class ActivityReplay extends Events.EventEmitter {
                     name: fields.friendly_name,
                     gender: fields.gender,
                     weight: fields.weight,
-                    height: fields.height,
+                    height: fields.height * 100,
                     age: fields.age,
+                    maxHeartRate: fields.default_max_heart_rate,
                 });
                 console.info(`Athlete: ${athlete.name}, ${athlete.weight.toFixed(1)}kg`);
             } else if (name === 'sport') {
@@ -528,9 +529,6 @@ class ActivityReplay extends Events.EventEmitter {
                 if (fields.functional_threshold_power) {
                     athlete.ftp = fields.functional_threshold_power;
                 }
-                if (fields.threshold_heart_rate) {
-                    athlete.hrt = fields.threshold_heart_rate;
-                }
             }
         }
         return new this({athlete, activity, streams, laps});
@@ -544,7 +542,7 @@ class ActivityReplay extends Events.EventEmitter {
         this.laps = laps;
         this.playing = false;
         this.position = 0;
-        this._stopEvent = new Event();
+        this._stopEvent = new AsyncEvent();
         this.startTime = streams ? streams.time[0] : undefined;
     }
 
@@ -636,7 +634,7 @@ class ActivityReplay extends Events.EventEmitter {
         this.emitTimeSync();
     }
 
-    fastForward(steps) {
+    async fastForward(steps) {
         for (let i = 0; i < steps && this.position < this.streams.time.length; i++) {
             this.emitRecord();
             this.position++;
@@ -644,6 +642,10 @@ class ActivityReplay extends Events.EventEmitter {
                 this.playing = false;
                 this.position = this.streams.time.length;
                 break;
+            }
+            if (i % 100 === 0) {
+                this.emitTimeSync();
+                await sleep(0);
             }
         }
         this.emitTimeSync();
@@ -1012,8 +1014,8 @@ export class StatsProcessor extends Events.EventEmitter {
             await this._activityReplay.stop();
         }
         const athleteId = -1;
-        this._athleteData.delete(athleteId);
         this._activityReplay = await ActivityReplay.fromFITFile(data);
+        this._athleteData.delete(athleteId);
         const a = this._activityReplay.athlete;
         const names = (a.name || 'noname').split(/(\s+)/);
         this.updateAthlete(athleteId, {
@@ -1023,20 +1025,44 @@ export class StatsProcessor extends Events.EventEmitter {
             firstName: names[0],
             lastName: names.slice(2).join(''),
         });
+        let wmpScale;
         this._activityReplay.on('record', record => {
-            const now = monotonic();
+            let x = 0, y = 0, z = 0;
+            if (record.latlng) {
+                if (wmpScale === undefined) {
+                    // roughly to centimeters like zwift uses..
+                    wmpScale = 2 * Math.PI * 6378137_00 *
+                        Math.cos(record.latlng[0] * (Math.PI / 180));
+                }
+                const wmp = Env.webMercatorProjection(record.latlng);
+                x = Math.round(wmp[0] * wmpScale);
+                y = Math.round(wmp[1] * wmpScale);
+            }
+            if (record.altitude != null) {
+                z = record.altitude * 100;
+            }
             const fakeState = {
-                ...this.emulatePlayerStateFromRecord(record),
                 athleteId,
-                sport: this._activityReplay.activity.sport
+                courseId: Env.realWorldCourseId,
+                sport: this._activityReplay.activity.sport,
+                worldTime: worldTimer.fromLocalTime(record.time * 1000),
+                power: record.power,
+                cadence: record.cadence,
+                distance: record.distance,
+                speed: record.speed,
+                heartrate: record.heartrate,
+                altitude: record.altitude,
+                latlng: record.latlng,
+                x, y, z,
             };
+            const now = monotonic();
             if (!this._athleteData.has(athleteId)) {
                 this._athleteData.set(athleteId, this._createAthleteData(fakeState, now));
             }
             const ad = this._athleteData.get(athleteId);
             if (this._preprocessState(fakeState, ad, now) !== false) {
                 this._recordAthleteStats(fakeState, ad, now);
-                this._pendingEgressStates.set(fakeState.athleteId, fakeState);
+                this._pendingEgressStates.set(athleteId, fakeState);
                 this._schedStatesEmit();
             }
         });
@@ -1044,45 +1070,24 @@ export class StatsProcessor extends Events.EventEmitter {
         this.setWatching(athleteId);
     }
 
-    emulatePlayerStateFromRecord(record) {
-        let x = 0, y = 0, z = 0;
-        if (record.latlng) {
-            [x, y] = Env.webMercatorProjection(record.latlng);
-        }
-        if (record.altitude != null) {
-            z = record.altitude;
-        }
-        return {
-            courseId: Env.realWorldCourseId,
-            worldTime: worldTimer.fromLocalTime(record.time * 1000),
-            power: record.power,
-            cadence: record.cadence,
-            distance: record.distance,
-            speed: record.speed,
-            heartrate: record.heartrate,
-            latlng: record.latlng,
-            x, y, z,
-        };
-    }
-
     fileReplayPlay() {
         console.info("Starting playback of activity file...");
-        return this._activityReplay.play();
+        this._activityReplay.play();
     }
 
     fileReplayStop() {
         console.info("Stoping playback of activity file.");
-        return this._activityReplay.stop();
+        this._activityReplay.stop();  // bg okay
     }
 
     fileReplayRewind(steps=10) {
         console.info(`Rewinding ${steps} steps in activity replay...`);
-        return this._activityReplay.rewind(steps);
+        this._activityReplay.rewind(steps);
     }
 
     fileReplayForward(steps=10) {
         console.info(`Fast forwarding ${steps} steps in activity replay...`);
-        return this._activityReplay.fastForward(steps);
+        this._activityReplay.fastForward(steps);  // bg okay
     }
 
     fileReplayStatus() {
@@ -1820,7 +1825,7 @@ export class StatsProcessor extends Events.EventEmitter {
         };
     }
 
-    getAthleteStreams(id, {startTime}={}) {
+    getAthleteStreams(id, {startTime, streams}={}) {
         const ad = this._athleteData.get(this._realAthleteId(id));
         if (!ad) {
             return null;
@@ -1833,24 +1838,39 @@ export class StatsProcessor extends Events.EventEmitter {
                 offt = Infinity;
             }
         }
-        return this._getAthleteStreams(ad, offt);
+        return this._getAthleteStreams(ad, offt, streams);
     }
 
-    _getAthleteStreams(ad, offt) {
+    _getAthleteStreams(ad, offt, streams) {
         const power = ad.bucket.power.roll.values(offt);
-        const streams = {
-            time: ad.bucket.power.roll.times(offt),
-            power,
-            speed: ad.bucket.speed.roll.values(offt),
-            hr: ad.bucket.hr.roll.values(offt),
-            cadence: ad.bucket.cadence.roll.values(offt),
-            draft: ad.bucket.draft.roll.values(offt),
-            active: power.map(x => !!+x || !(x instanceof Sauce.data.Pad)),
+        return {
+            time: (!streams || streams.includes('time')) ?
+                ad.bucket.power.roll.times(offt) : undefined,
+            power: (!streams || streams.includes('power')) ?
+                power : undefined,
+            speed: (!streams || streams.includes('speed')) ?
+                ad.bucket.speed.roll.values(offt) : undefined,
+            hr: (!streams || streams.includes('hr')) ?
+                ad.bucket.hr.roll.values(offt) : undefined,
+            cadence: (!streams || streams.includes('cadence')) ?
+                ad.bucket.cadence.roll.values(offt) : undefined,
+            draft: (!streams || streams.includes('draft')) ?
+                ad.bucket.draft.roll.values(offt) : undefined,
+            active: (!streams || streams.includes('active')) ?
+                power.map(x => !!+x || !(x instanceof Sauce.data.Pad)) : undefined,
+            wbal: (!streams || streams.includes('wbal')) ?
+                ad.streams.wbal.slice(offt) : undefined,
+            altitude: (!streams || streams.includes('altitude')) ?
+                ad.streams.altitude.slice(offt) : undefined,
+            distance: (!streams || streams.includes('distance')) ?
+                ad.streams.distance.slice(offt) : undefined,
+            latlng: (!streams || streams.includes('latlng')) ?
+                ad.streams.latlng.slice(offt) : undefined,
+            position: (!streams || streams.includes('position')) ?
+                ad.streams.position.slice(offt) : undefined,
+            course: (!streams || streams.includes('course')) ?
+                ad.streams.course.slice(offt) : undefined,
         };
-        for (const [k, arr] of Object.entries(ad.streams)) {
-            streams[k] = arr.slice(offt);
-        }
-        return streams;
     }
 
     async getSegmentResults(id, options={}) {
@@ -1930,7 +1950,7 @@ export class StatsProcessor extends Events.EventEmitter {
                         };
                     }
                     const redundant = [];
-                    for (const [i, x] of updatedRanges.entries()) {
+                    for (const {0: i, 1: x} of updatedRanges.entries()) {
                         for (const xx of updatedRanges) {
                             if (xx === x) {
                                 continue;
@@ -1996,7 +2016,7 @@ export class StatsProcessor extends Events.EventEmitter {
             if (options.best) {
                 const athletes = new Set();
                 const remove = [];
-                for (const [i, x] of results.entries()) {
+                for (const {0: i, 1: x} of results.entries()) {
                     if (athletes.has(x.athleteId)) {
                         remove.push(i);
                     } else {
@@ -2177,7 +2197,7 @@ export class StatsProcessor extends Events.EventEmitter {
             number: null,
             product_name: 'Sauce for Zwift',
         });
-        const [vmajor, vminor] = pkg.version.split('.');
+        const {0: vmajor, 1: vminor} = pkg.version.split('.');
         fitParser.addMessage('file_creator', {
             software_version: Number([vmajor.slice(0, 2), vminor.slice(0, 2).padStart(2, '0')].join('')),
             hardware_version: null,
@@ -2347,7 +2367,7 @@ export class StatsProcessor extends Events.EventEmitter {
             const edgeJunk = /^[.*_#\-\s]+|[.*_#\-\s]+$/g;
             saniFirst = athlete.name[0].replace(edgeJunk, '');
             const idx = athlete.name.length - 1;
-            const [name, team] = splitNameAndTeam(athlete.name[idx]);
+            const {0: name, 1: team} = splitNameAndTeam(athlete.name[idx]);
             if (idx > 0) {
                 saniLast = name && name.replace(edgeJunk, '');
             } else {
@@ -2418,7 +2438,7 @@ export class StatsProcessor extends Events.EventEmitter {
                 updates = {...updates, racingCategory: String.fromCharCode(65 + offt)};
             }
         }
-        for (const [k, v] of Object.entries(updates)) {
+        for (const {0: k, 1: v} of Object.entries(updates)) {
             if (v !== undefined) {
                 athlete[k] = v;
             }
@@ -2525,7 +2545,7 @@ export class StatsProcessor extends Events.EventEmitter {
     saveAthletes(records) {
         const stmt = this._athletesDB.prepare('INSERT OR REPLACE INTO athletes (id, data) VALUES(?, ?)');
         this._athletesDB.transaction(() => {
-            for (const [id, data] of records) {
+            for (const {0: id, 1: data} of records) {
                 this._athletesCache.set(id, data);
                 stmt.run(id, JSON.stringify(data));
             }
@@ -2892,7 +2912,8 @@ export class StatsProcessor extends Events.EventEmitter {
         const badDefer = now + 1000;
         try {
             const profiles = await this.zwiftAPI.getProfiles(batch, {silent: true});
-            for (const [i, p] of profiles.entries()) {
+            for (let i = 0; i < profiles.length; i++) {
+                const p = profiles[i];
                 if (p) {
                     this._profileFetchDeferrals.set(batch[i], goodDefer);
                     updates.push([p.id, this._updateAthlete(p.id, this._profileToAthlete(p))]);
@@ -2959,7 +2980,7 @@ export class StatsProcessor extends Events.EventEmitter {
             internalUpdated: now,
             internalAccessed: now,
             wtOffset: state.worldTime,
-            stateWorldTime: state.worldTime,
+            processedWorldTime: 0,
             distanceOffset: 0,
             eventPrivacy: {},
             recentState: null,
@@ -2971,6 +2992,8 @@ export class StatsProcessor extends Events.EventEmitter {
                 distance: [],
                 altitude: [],
                 latlng: [],
+                position: [],
+                course: [],
                 wbal: [],
             },
             roadHistory: {
@@ -3213,7 +3236,7 @@ export class StatsProcessor extends Events.EventEmitter {
     }
 
     _preprocessState(state, ad, now) {
-        const elapsed = state.worldTime - ad.stateWorldTime;
+        const elapsed = state.worldTime - ad.processedWorldTime;
         if (elapsed < 0) {
             this._stateStaleCount++;
             return false;
@@ -3548,6 +3571,8 @@ export class StatsProcessor extends Events.EventEmitter {
                 ad.streams.distance.push(ad.distanceOffset + state.distance);
                 ad.streams.altitude.push(state.altitude);
                 ad.streams.latlng.push(state.latlng);
+                ad.streams.position.push([Math.round(state.x), Math.round(state.y)]);
+                ad.streams.course.push(state.courseId);
                 ad.streams.wbal.push(wbal);
             }
             curLap.power.resize();
@@ -3573,7 +3598,7 @@ export class StatsProcessor extends Events.EventEmitter {
             }
         }
         ad.recentState = ad.lastState = state;
-        ad.stateWorldTime = state.worldTime;
+        ad.processedWorldTime = state.worldTime;
         ad.updated = worldTimer.toLocalTime(state.worldTime);
         ad.internalUpdated = ad.internalAccessed = now;
         this._stateProcessCount++;
@@ -4085,6 +4110,9 @@ export class StatsProcessor extends Events.EventEmitter {
         //       I.e. If you are lapping riders in a circuit race, the gaps will flip to
         //       negative as you close in on the lapped riders.
         //  * If p1 and p2 do not have a connected history, ignore them.
+        if (!p1.a.length || !p2.a.length) {
+            return;
+        }
         const boundaryErrorTerm = 0.01;  // amount of slop permitted around road edges
         let reversed = false;
         let tiers;
@@ -4131,8 +4159,8 @@ export class StatsProcessor extends Events.EventEmitter {
         }
 
         if (reversed) {
-            [p1, p2] = [p2, p1];
-            [p1CurPct, p2CurPct] = [p2CurPct, p1CurPct];
+            ({0: p1, 1: p2} = [p2, p1]);
+            ({0: p1CurPct, 1: p2CurPct} = [p2CurPct, p1CurPct]);
         }
 
         // Stage 2: Compute actual road slices between the positions...
@@ -4202,7 +4230,7 @@ export class StatsProcessor extends Events.EventEmitter {
             return 0;
         }
         if (reverse) {
-            [start, end] = [1 - end, 1 - start];
+            ({0: start, 1: end} = [1 - end, 1 - start]);
         }
         return roadPath.distanceBetweenRoadPercents(start, end, /*25 samples*/ 4e-2) / 100;
     }
