@@ -1379,11 +1379,16 @@ export async function initNationFlags() {
     const data = await r.json();
     _nations = Object.fromEntries(data.map(({id, en}) => [id, en]));
     _flags = Object.fromEntries(data.map(({id, alpha2}) => [id, `deps/flags/${alpha2}.png`]));
-    // Hack in the custom codes I've seen for UK
-    _flags[900] = _flags[826]; // Scotland
-    _flags[901] = _flags[826]; // Wales
-    _flags[902] = _flags[826]; // England
-    _flags[903] = _flags[826]; // Northern Ireland
+    const ukNations = [
+        [900, 'gb-sct', 'Scotland'],
+        [901, 'gb-wls', 'Wales'],
+        [902, 'gb-eng', 'England'],
+        [903, 'gb-nir', 'Northern Ireland'],
+    ];
+    for (const [id, alpha2, name] of Object.entries(ukNations)) {
+        _flags[id] = `images/flags/${alpha2}.png`;
+        _nations[id] = name;
+    }
     return {nations: _nations, flags: _flags};
 }
 

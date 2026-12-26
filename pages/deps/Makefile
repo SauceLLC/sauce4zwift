@@ -7,6 +7,10 @@ default: flags echarts saucecharts
 flags:
 	mkdir -p flags
 	cp $(NODE)/world_countries_lists/data/flags/default/64x64/*.png flags/
+	for f in eng nir sct wls; do \
+		magick $(NODE)/world_countries_lists/data/flags/flat/64x48/gb-$$f.png \
+			-resize '58x43!' -background none -gravity center -extent 64x64 flags/gb-$$f.png; \
+	done
 
 echarts:
 	mkdir -p src
