@@ -1318,6 +1318,8 @@ export class SauceZwiftMap extends EventTarget {
         if (this.portal) {
             this.roadId = portalRoad;
         }
+        this.worldMeta = this.worldList.find(x => x.courseId === courseId);
+        this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
         this.incPause();
         const seq = ++this._setCourseSeq;
         const p = this._pendingSetCourse = this._loadCourseAssets(courseId, portalRoad)
@@ -1326,8 +1328,6 @@ export class SauceZwiftMap extends EventTarget {
                     console.debug("Course asset load invalidated");
                     return;
                 }
-                this.worldMeta = this.worldList.find(x => x.courseId === courseId);
-                this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
                 this._mapFullImage = assets.fullImg;
                 this._roads = assets.roads.slice();
                 this._segments = assets.segments.slice();
@@ -1406,7 +1406,8 @@ export class SauceZwiftMap extends EventTarget {
         let minY = Infinity;
         let maxX = -Infinity;
         let maxY = -Infinity;
-        for (const [x, y] of road.path) {
+        for (let i = 0; i < road.path.length; i++) {
+            const {0: x, 1: y} = road.path[i];
             minX = Math.min(minX, x);
             minY = Math.min(minY, y);
             maxX = Math.max(maxX, x);
