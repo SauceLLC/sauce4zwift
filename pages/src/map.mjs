@@ -1308,69 +1308,67 @@ export class SauceZwiftMap extends EventTarget {
         return this._pauseTrackingRefCnt > 0;
     }
 
-    setCourse(courseId, {portalRoad}={}) {
+    async setCourse(courseId, {portalRoad}={}) {
         if (courseId === this.courseId && this.portal === (portalRoad == null) &&
             (portalRoad == null || portalRoad === this.roadId)) {
-            return this._pendingSetCourse;
+            await this._pendingSetCourse;
+            return;
         }
         this.courseId = courseId;
         this.portal = portalRoad != null;
         if (this.portal) {
             this.roadId = portalRoad;
         }
-        this.worldMeta = this.worldList.find(x => x.courseId === courseId);
-        this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
-        this.incPause();
         const seq = ++this._setCourseSeq;
-        const p = this._pendingSetCourse = this._loadCourseAssets(courseId, portalRoad)
-            .then(assets => {
-                if (seq !== this._setCourseSeq) {
-                    console.debug("Course asset load invalidated");
-                    return;
-                }
-                this._mapFullImage = assets.fullImg;
-                this._roads = assets.roads.slice();
-                this._segments = assets.segments.slice();
-                this._resetElements();
-                if (portalRoad != null) {
-                    this._setPortalGeometry(courseId, assets.roads[0]);
-                } else {
-                    this._setCourseGeometry(courseId);
-                }
-                this._elements.pathLayersGroup.classList.toggle('rotated-coordinates',
-                                                                !!this.rotateCoordinates);
-                this.el.classList.toggle('portal', portalRoad != null);
-                this._setHeading(0);
-                this._setCenter(this.geoCenter);
-                this._replaceBackgroundImage(assets.finalImg);
-                this._renderRoads();
-                this._renderSegments();
-                if (portalRoad != null) {
-                    this.setActiveRoad(portalRoad);
-                }
-                if (!this._renderLoopActive) {
-                    this._renderLoopActive = true;
-                    this._rafForRenderLoopBound();
-                }
-                const ev = new Event('course');
-                ev.courseId = courseId;
-                ev.portalRoad = portalRoad;
-                this.dispatchEvent(ev);
-            })
-            .catch(e => {
-                console.error("Failed to load course assets:", e);
-                if (seq === this._setCourseSeq) {
-                    this.worldMeta = this.courseId = null;
-                    this.portal = false;
-                }
-            })
-            .finally(() => {
-                this.decPause();
-                if (this._pendingSetCourse === p) {
-                    this._pendingSetCourse = null;
-                }
-            });
-        return p;
+        this.incPause();
+        const p = this._pendingSetCourse = this._loadCourseAssets(courseId, portalRoad).then(assets => {
+            if (seq !== this._setCourseSeq) {
+                console.debug("Course asset load invalidated");
+                return;
+            }
+            this.worldMeta = this.worldList.find(x => x.courseId === courseId);
+            this._mapTileScale = this.worldMeta.mapScale / this.worldMeta.tileScale;
+            this._mapFullImage = assets.fullImg;
+            this._roads = assets.roads.slice();
+            this._segments = assets.segments.slice();
+            this._resetElements();
+            if (portalRoad != null) {
+                this._setPortalGeometry(courseId, assets.roads[0]);
+            } else {
+                this._setCourseGeometry(courseId);
+            }
+            this._elements.pathLayersGroup.classList.toggle('rotated-coordinates',
+                                                            !!this.rotateCoordinates);
+            this.el.classList.toggle('portal', portalRoad != null);
+            this._setHeading(0);
+            this._setCenter(this.geoCenter);
+            this._replaceBackgroundImage(assets.finalImg);
+            this._renderRoads();
+            this._renderSegments();
+            if (portalRoad != null) {
+                this.setActiveRoad(portalRoad);
+            }
+            if (!this._renderLoopActive) {
+                this._renderLoopActive = true;
+                this._rafForRenderLoopBound();
+            }
+            const ev = new Event('course');
+            ev.courseId = courseId;
+            ev.portalRoad = portalRoad;
+            this.dispatchEvent(ev);
+        }).catch(e => {
+            console.error("Failed to load course assets:", e);
+            if (seq === this._setCourseSeq) {
+                this.worldMeta = this.courseId = null;
+                this.portal = false;
+            }
+        }).finally(() => {
+            this.decPause();
+            if (seq === this._setCourseSeq) {
+                this._pendingSetCourse = null;
+            }
+        });
+        await p;
     }
 
     async _loadCourseAssets(courseId, portalRoad) {
@@ -1509,6 +1507,9 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     _simplify(points, tolerance) {
+        if (points.length < 2) {
+            return points;
+        }
         const tolSq = tolerance * tolerance;
         // 1. Linear pass: drop points too close to the last kept one
         const r = [points[0]];
@@ -1521,13 +1522,14 @@ export class SauceZwiftMap extends EventTarget {
                 prev = p;
             }
         }
-        if (prev !== points.at(-1)) {
+        if (prev !== points[points.length - 1]) {
             r.push(points[points.length - 1]);
         }
         // 2. Ramer–Douglas–Peucker (what a glorious set of names)
-        const keep = new Uint8Array(r.length); // XXX bench against Set and Array
+        const keep = new Uint8Array(r.length);
         keep[0] = keep[r.length - 1] = 1;
         const stack = [0, r.length - 1];
+        let len = r.length > 1 ? 2 : 1;
         while (stack.length) {
             const last = stack.pop();
             const first = stack.pop();
@@ -1536,14 +1538,16 @@ export class SauceZwiftMap extends EventTarget {
             const dx = bx - ax;
             const dy = by - ay;
             const distSq = dx * dx + dy * dy;
+            const invDistSq = distSq ? 1 / distSq : 0;
             let maxD = tolSq;
             let idx = -1;
             for (let i = first + 1; i < last; i++) {
                 const {0: px, 1: py} = r[i];
-                let t = distSq ? ((px - ax) * dx + (py - ay) * dy) / distSq : 0;
-                t = t < 0 ? 0 : t > 1 ? 1 : t;
-                const ex = px - (ax + t * dx);
-                const ey = py - (ay + t * dy);
+                const tx = px - ax;
+                const ty = py - ay;
+                const t = Math.max(0, Math.min(1, (tx * dx + ty * dy) * invDistSq));
+                const ex = tx - t * dx;
+                const ey = ty - t * dy;
                 const d = ex * ex + ey * ey;
                 if (d > maxD) {
                     maxD = d;
@@ -1552,10 +1556,17 @@ export class SauceZwiftMap extends EventTarget {
             }
             if (idx !== -1) {
                 keep[idx] = 1;
+                len++;
                 stack.push(first, idx, idx, last);
             }
         }
-        return r.filter((_, i) => keep[i]); // XXX Bench against Array.push
+        const simplified = new Array(len);
+        for (let i = 0, j = 0; i < r.length; i++) {
+            if (keep[i]) {
+                simplified[j++] = r[i];
+            }
+        }
+        return simplified;
     }
 
     _createPath({points, loop, type='Line', simplify}) {
@@ -1574,13 +1585,7 @@ export class SauceZwiftMap extends EventTarget {
             }
         }[type];
         if (simplify) {
-            const before = points.length;
-            const s = performance.now(); // XXX
-            points = this._simplify(points, typeof simplify === 'number' ? simplify : /*cm*/ 10);
-            const e = performance.now(); // XXX
-            if (e - s > 2) {
-                console.debug("simple:", e - s, simplify, before, '->', points.length);
-            }
+            points = this._simplify(points, typeof simplify === 'number' ? simplify : /*cm*/ 100);
         }
         return fn(points, {loop});
     }
