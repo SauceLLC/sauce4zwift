@@ -33,7 +33,7 @@
                         data-index="{{index}}" data-source="laps">
                         <td class="num" data-grid-mode-prefix="Lap: ">{{index + 1}}</td>
                         <td>{-humanTimer(x.stats.activeTime, {long: true, ms: true, html: true})-}</td>
-                        <td>{-humanDistance(streams.distance[x.endIndex] - streams.distance[Math.max(0, x.startIndex - 1)], {suffix: true, html: true})-}</td>
+                        <td>{-humanDistance(streams.distance[Math.min(streams.distance.length - 1, x.endIndex)] - streams.distance[Math.max(0, x.startIndex)], {suffix: true, html: true})-}</td>
                         <% if (settings.preferWkg && athlete.weight) { %>
                             <td title="{{humanPower(x.stats.power.avg, {suffix: true})}}"
                                 >{-humanWkg(x.stats.power.avg / athlete.weight, {suffix: true, html: true})-}</td>

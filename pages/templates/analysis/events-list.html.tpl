@@ -34,7 +34,7 @@
                             <td class="place">{-humanPlace(x.place, {suffix: true, html: true})-}</td>
                             <td>{-humanTimer(x.stats.activeTime, {long: true, ms: true, html: true})-}</td>
                             <td>
-                                <% const dist = streams.distance[x.endIndex] - streams.distance[Math.max(0, x.startIndex - 1)]; %>
+                                <% const dist = streams.distance[Math.min(streams.distance.length - 1, x.endIndex)] - streams.distance[Math.max(0, x.startIndex)]; %>
                                 <% if (x.eventSubgroup.endDistance) { %>
                                     {-humanDistance(dist, {suffix: true, html: true})-}<small> /
                                         {-humanDistance(x.eventSubgroup.endDistance, {suffix: true, html: true})-}</small>

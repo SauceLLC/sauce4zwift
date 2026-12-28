@@ -1,5 +1,5 @@
 <% if (obj.selectionStats) { %>
-    <% const {athlete, power, env, el, hr, sport} = selectionStats; %>
+    <% const {athlete, power={}, env={}, el={}, hr, sport} = selectionStats; %>
     <div class="stats key-value-grid">
         <key class="header"><ms>timer</ms> Active:</key>
         <value>{-humanTimer(selectionStats.activeTime, {long: true, html: true})-}</value>
