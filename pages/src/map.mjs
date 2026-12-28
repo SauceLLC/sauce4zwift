@@ -625,7 +625,9 @@ export class SauceZwiftMap extends EventTarget {
                 handleScrollTimeout = setTimeout(() => {
                     handleScrollTimeout = null;
                     this._elRect = this.el.getBoundingClientRect();
-                    this._renderFrame(/*force*/ true);
+                    if (this._renderLoopActive && !this._pendingSetCourse) {
+                        this._renderFrame(/*force*/ true);
+                    }
                 }, this._msPerFrame);
             }
         }, {passive: true, capture: true});
@@ -908,6 +910,9 @@ export class SauceZwiftMap extends EventTarget {
     }
 
     _onWheel(ev) {
+        if (!this._renderLoopActive || this._pendingSetCourse) {
+            return;
+        }
         if (!ev.deltaY) {
             if (ev.deltaX && this.horizWheelMode) {
                 ev.preventDefault();
