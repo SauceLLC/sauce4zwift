@@ -433,6 +433,9 @@ export async function main() {
             fieldRenderer.setData(ad);
             fieldRenderer.render();
         });
+        Common.subscribe('athlete-marked-change', data => {
+            zwiftMap.setAthleteMarked(data);
+        }, {persistent: true});
         Common.subscribe('athlete/self/v2', ad => {
             if (ad?.state?.watchingAthleteId && ad.state.watchingAthleteId !== watchingId) {
                 setWatching(ad.state.watchingAthleteId);
